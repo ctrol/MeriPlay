@@ -53,15 +53,15 @@ struct DiscoverView: View {
             .navigationBarHidden(true)
         }
         .onAppear(perform: reload)
-        .onChange(of: model.activeModuleID) { _ in
+        .meriOnChange(of: model.activeModuleID) { _ in
             selectedSiteKey = nil
             fongmiCategories = []
             categoryIndex = 0
             reload()
         }
-        .onChange(of: model.storeRevision) { _ in reload() }
-        .onChange(of: categoryIndex) { _ in reload() }
-        .onChange(of: selectedSiteKey) { _ in
+        .meriOnChange(of: model.storeRevision) { _ in reload() }
+        .meriOnChange(of: categoryIndex) { _ in reload() }
+        .meriOnChange(of: selectedSiteKey) { _ in
             categoryIndex = 0
             reload()
         }

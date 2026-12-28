@@ -55,8 +55,8 @@ struct LiveView: View {
             }
         }
         .onAppear(perform: reload)
-        .onChange(of: model.activeModuleID) { _ in reload() }
-        .onChange(of: model.storeRevision) { _ in reload() }
+        .meriOnChange(of: model.activeModuleID) { _ in reload() }
+        .meriOnChange(of: model.storeRevision) { _ in reload() }
     }
 
     @ViewBuilder

@@ -37,6 +37,10 @@ let package = Package(
                 .define("TORRENT_BUILDING_LIBRARY"),
                 .define("TORRENT_USE_I2P=0"),
                 .define("_GNU_SOURCE")
+            ],
+            linkerSettings: [
+                // libtorrent ip_notifier 在 Apple 平台用 SCDynamicStore 监听网络变化
+                .linkedFramework("SystemConfiguration", .when(platforms: [.iOS, .macOS]))
             ]
         ),
         .target(

@@ -67,11 +67,13 @@ final class AppModel: ObservableObject {
             btEngineDegraded = true
         }
 
-        let saved: AppSettings? = files.load(AppSettings.self, from: "settings.json")
-        settings = saved ?? AppSettings()
-        // M2-5：云桥配置注入引擎工厂（JAR 站点经用户自建云桥消费）
-        engineFactory.cloudBridgeConfig = settings.cloudBridge
+        // 注意：Swift 要求所有无默认值的存储属性初始化完毕后，才可访问 self 的其他属性；
+        // 先用局部变量加载，再一次性完成 settings / termsAccepted 初始化。
+        let initialSettings = files.load(AppSettings.self, from: "settings.json") ?? AppSettings()
+        settings = initialSettings
         termsAccepted = UserDefaults.standard.bool(forKey: "meriplay.terms.v1")
+        // M2-5：云桥配置注入引擎工厂（JAR 站点经用户自建云桥消费）
+        engineFactory.cloudBridgeConfig = initialSettings.cloudBridge
 
         // 默认激活第一个可用源
         activeModuleID = sourceStore.all().first(where: { $0.enabled && $0.origin != .local })?.id

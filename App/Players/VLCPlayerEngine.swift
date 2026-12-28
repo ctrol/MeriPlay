@@ -95,7 +95,7 @@ final class VLCPlayerEngine: NSObject, MeriPlayerEngine, VLCMediaPlayerDelegate 
 
     // MARK: - VLCMediaPlayerDelegate
 
-    func mediaPlayerStateChanged(_ aNotification: Notification!) {
+    func mediaPlayerStateChanged(_ aNotification: Notification) {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.tornDown else { return }
             switch self.player.state {
@@ -116,7 +116,7 @@ final class VLCPlayerEngine: NSObject, MeriPlayerEngine, VLCMediaPlayerDelegate 
         }
     }
 
-    func mediaPlayerTimeChanged(_ aNotification: Notification!) {
+    func mediaPlayerTimeChanged(_ aNotification: Notification) {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.tornDown else { return }
             let position = Double(self.player.time.intValue) / 1000.0

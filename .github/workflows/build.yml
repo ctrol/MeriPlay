@@ -34,7 +34,8 @@ jobs:
         run: |
           swift --version
           xcodebuild -version
-          xcrun simctl list devices available | head -20
+          xcrun simctl list devices available > /tmp/simctl-devices.txt
+          head -20 /tmp/simctl-devices.txt
 
       - name: MeriCore 离线单元测试
         working-directory: Packages/MeriCore
@@ -81,7 +82,7 @@ jobs:
         if: env.BUILD_IPA == 'true'
         run: |
           # 动态解析可用模拟器，避免镜像内置机型名漂移
-          DEST="$(xcrun simctl list devices available | awk -F'[()]' '/iPhone/ {print "platform=iOS Simulator,id=" $2; exit}')"
+          DEST="$(xcrun simctl list devices available | awk -F'[()]' '/iPhone/ && !found {print "platform=iOS Simulator,id=" $2; found=1}')"
           echo "destination=$DEST"
           test -n "$DEST"
           xcodebuild test \
@@ -89,6 +90,8 @@ jobs:
             -scheme MeriPlay \
             -destination "$DEST" \
             -derivedDataPath build/DerivedData \
+            -parallel-testing-enabled NO \
+            -destination-timeout 300 \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
 
       - name: 真机 SDK 无签名归档
@@ -101,6 +104,8 @@ jobs:
             -sdk iphoneos \
             -archivePath build/MeriPlay.xcarchive \
             -derivedDataPath build/DerivedData \
+            -jobs 2 \
+            DEBUG_INFORMATION_FORMAT=dwarf \
             MARKETING_VERSION=${{ steps.ver.outputs.version }} \
             CURRENT_PROJECT_VERSION=${{ steps.ver.outputs.build }} \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \

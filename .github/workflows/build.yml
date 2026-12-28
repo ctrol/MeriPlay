@@ -61,7 +61,7 @@ jobs:
       - name: CocoaPods 集成 MobileVLCKit（LGPL-2.1 动态框架）
         if: env.BUILD_IPA == 'true'
         run: |
-          pod install
+          pod install --repo-update
           test -f MeriPlay.xcworkspace || { echo "pod install 未生成 workspace"; exit 1; }
 
       - name: 注入版本号

@@ -1,0 +1,80 @@
+name: MeriPlay
+options:
+  bundleIdPrefix: com.meriplay
+  createIntermediateGroups: true
+  # 生成的 .xcodeproj 不入仓（§3.3.2），CI 每次由 xcodegen 生成
+deploymentTarget:
+  iOS: "15.5"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    ENABLE_HARDENED_RUNTIME: NO
+    ONLY_ACTIVE_ARCH: "YES"
+    ARCHS: arm64
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: "YES"
+packages:
+  MeriCore:
+    path: Packages/MeriCore
+targets:
+  MeriPlay:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    dependencies:
+      - package: MeriCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.meriplay.ios
+        PRODUCT_NAME: MeriPlay
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: App/Info.plist
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: MeriPlay
+        CFBundleShortVersionString: "1.0.0"
+        MinimumOSVersion: "15.5"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations~iphone:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleLocalizations: [zh-Hans, en]
+        # magnet: 深链 + .torrent 文档类型（§3.3.3）
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [meriplay, magnet]
+            CFBundleURLName: com.meriplay.ios.magnet
+        CFBundleDocumentTypes:
+          - LSItemContentTypes: [public.bittorrent, org.bittorrent.torrent]
+            LSHandlerRank: Owner
+        LSSupportsOpeningDocumentsInPlace: true
+        UIRequiresFullScreen: true
+        # 127.0.0.1 BT 本地流服务说明（最小 UsageDescription）
+        NSLocalNetworkUsageDescription: "MeriPlay 本地流服务通过 127.0.0.1 回环地址向播放器提供边下边播数据。"
+  MeriPlayTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Packages/MeriCore/Tests/MeriCoreTests
+    dependencies:
+      - package: MeriCore
+schemes:
+  MeriPlay:
+    build:
+      targets:
+        MeriPlay: all
+        MeriPlayTests: [test]
+    test:
+      targets: [MeriPlayTests]

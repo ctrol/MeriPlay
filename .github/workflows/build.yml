@@ -1,0 +1,147 @@
+# MeriPlay 构建流水线（D-06 / §3.3.1）
+# 触发：tag v* / workflow_dispatch；PR 仅跑测试不产出 Release。
+# 全程无 Apple 凭据：不导入证书、不创建钥匙串、不签名。
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  core-tests:
+    name: MeriCore 单元测试
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Swift 版本确认
+        run: swift --version
+      - name: MeriCore 离线单元测试
+        working-directory: Packages/MeriCore
+        run: swift test
+
+  build-ipa:
+    name: 未签名 IPA 构建
+    needs: core-tests
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 记录工具链版本（镜像默认即最新 Xcode，日志留痕）
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available | head -20
+
+      - name: 校验 tag 与 VERSION 一致
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          FILE_VERSION="$(tr -d '[:space:]' < VERSION)"
+          echo "tag=$TAG_VERSION version=$FILE_VERSION"
+          test "$TAG_VERSION" = "$FILE_VERSION"
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程（产物不入仓）
+        run: xcodegen generate
+
+      - name: CocoaPods 集成 MobileVLCKit（LGPL-2.1 动态框架）
+        run: |
+          pod install --repo-update
+          test -f MeriPlay.xcworkspace || { echo "pod install 未生成 workspace"; exit 1; }
+
+      - name: 注入版本号
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION="$(tr -d '[:space:]' < VERSION)"
+          fi
+          BUILD="$GITHUB_RUN_NUMBER"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+
+      - name: 模拟器单元测试（无签名）
+        run: |
+          # 动态解析可用模拟器，避免镜像内置机型名漂移
+          DEST="$(xcrun simctl list devices available | awk -F'[()]' '/iPhone/ {print "platform=iOS Simulator,id=" $2; exit}')"
+          echo "destination=$DEST"
+          xcodebuild test \
+            -workspace MeriPlay.xcworkspace \
+            -scheme MeriPlay \
+            -destination "$DEST" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+      - name: 真机 SDK 无签名归档
+        run: |
+          xcodebuild \
+            -workspace MeriPlay.xcworkspace \
+            -scheme MeriPlay \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/MeriPlay.xcarchive \
+            -derivedDataPath build/DerivedData \
+            MARKETING_VERSION=${{ steps.ver.outputs.version }} \
+            CURRENT_PROJECT_VERSION=${{ steps.ver.outputs.build }} \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            archive
+
+      - name: 打包未签名 IPA
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/MeriPlay.xcarchive/Products/Applications/MeriPlay.app build/ipa/Payload/
+          (cd build/ipa && zip -qry ../MeriPlay-${{ steps.ver.outputs.version }}-unsigned.ipa Payload)
+
+      - name: 合规扫描（§3.3.5）
+        run: bash scripts/compliance-scan.sh build/ipa/MeriPlay.app
+
+      - name: 生成 altstore.json（从 IPA 反向抽取，§3.3.5）
+        run: python3 scripts/gen-altstore.py \
+            --ipa build/ipa/MeriPlay-${{ steps.ver.outputs.version }}-unsigned.ipa \
+            --version ${{ steps.ver.outputs.version }} \
+            --build ${{ steps.ver.outputs.build }} \
+            --base-url "https://raw.githubusercontent.com/${{ github.repository }}/gh-pages" \
+            --out altstore.json
+
+      - name: 生成 SHA256SUMS
+        run: |
+          cd build/ipa
+          shasum -a 256 MeriPlay-${{ steps.ver.outputs.version }}-unsigned.ipa altstore.json > ../../SHA256SUMS || true
+          shasum -a 256 MeriPlay-${{ steps.ver.outputs.version }}-unsigned.ipa > ../SHA256SUMS.txt
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: meriplay-ipa
+          path: |
+            build/ipa/*.ipa
+            altstore.json
+            build/SHA256SUMS.txt
+
+      - name: 创建 Release（仅 tag）
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/ipa/MeriPlay-${{ steps.ver.outputs.version }}-unsigned.ipa
+            altstore.json
+            build/SHA256SUMS.txt
+          generate_release_notes: true

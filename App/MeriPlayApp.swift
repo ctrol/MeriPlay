@@ -1,0 +1,184 @@
+import SwiftUI
+import MeriCore
+
+/// App 级状态容器：桥接 MeriCore 的 Store/Installer/Network 到 SwiftUI。
+@MainActor
+final class AppModel: ObservableObject {
+    let files: JSONFileStore
+    let installer: ManifestInstaller
+    let network: WhitelistNetworkClient
+    let settingsStore: JSONFileStore
+    let sourceStore: SourceStore
+    /// 模块执行引擎工厂（M2-1：QuickJS-NG 沙箱真实接入）
+    let engineFactory: ModuleEngineFactory
+    /// BT 引擎（M2-3：libtorrent 真实接入；初始化失败降级 Stub 并如实提示）
+    let btEngine: TorrentEngine
+    /// 本地流服务（127.0.0.1 byte-range 边下边播）
+    let streamServer: POSIXStreamServer?
+    @Published var btEngineDegraded = false
+
+    @Published var settings: AppSettings {
+        didSet {
+            settingsStore.save(settings, to: "settings.json")
+            // 云桥配置（M2-5）：写入即同步工厂，JAR 站点即时可用
+            engineFactory.cloudBridgeConfig = settings.cloudBridge
+        }
+    }
+    @Published var termsAccepted: Bool
+    /// 站源中心 Sheet
+    @Published var showSourceCenter = false
+    /// 当前激活源（发现页顶部胶囊）
+    @Published var activeModuleID: String?
+    @Published var toast: String?
+    /// SourceStore 非观察对象，通过该令牌驱动界面刷新
+    @Published var storeRevision = 0
+
+    func mutateStore(_ block: (SourceStore) -> Void) {
+        block(sourceStore)
+        storeRevision += 1
+    }
+
+    init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let storeDir = docs.appendingPathComponent("store", isDirectory: true)
+        let moduleDir = docs.appendingPathComponent("modules", isDirectory: true)
+        files = JSONFileStore(directory: storeDir)
+        settingsStore = files
+        installer = ManifestInstaller(modulesRoot: moduleDir)
+        network = WhitelistNetworkClient()
+        sourceStore = SourceStore(store: JSONFileStore(directory: storeDir))
+        engineFactory = ModuleEngineFactory(
+            network: network,
+            modulesRoot: moduleDir,
+            bridgeRoot: storeDir.appendingPathComponent("bridges", isDirectory: true)
+        )
+
+        // BT 引擎（M2-3）：libtorrent session + 127.0.0.1 流服务
+        let server = POSIXStreamServer()
+        if let engine = try? LibtorrentEngine(
+            savePath: docs.appendingPathComponent("downloads", isDirectory: true),
+            streamServer: server
+        ) {
+            btEngine = engine
+            streamServer = server
+        } else {
+            btEngine = StubTorrentEngine()
+            streamServer = nil
+            btEngineDegraded = true
+        }
+
+        let saved: AppSettings? = files.load(AppSettings.self, from: "settings.json")
+        settings = saved ?? AppSettings()
+        // M2-5：云桥配置注入引擎工厂（JAR 站点经用户自建云桥消费）
+        engineFactory.cloudBridgeConfig = settings.cloudBridge
+        termsAccepted = UserDefaults.standard.bool(forKey: "meriplay.terms.v1")
+
+        // 默认激活第一个可用源
+        activeModuleID = sourceStore.all().first(where: { $0.enabled && $0.origin != .local })?.id
+    }
+
+    func acceptTerms() {
+        termsAccepted = true
+        UserDefaults.standard.set(true, forKey: "meriplay.terms.v1")
+    }
+
+    func showToast(_ text: String) {
+        toast = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
+            if self?.toast == text { self?.toast = nil }
+        }
+    }
+
+    // MARK: - 设置联动
+
+    func applyNetworkPolicy() {
+        network.update(policy: WhitelistNetworkClient.Policy(
+            strictWhitelist: settings.strictWhitelist,
+            extraHeaders: [:]
+        ))
+    }
+
+    var activeModule: SourceModule? {
+        guard let id = activeModuleID else { return nil }
+        return sourceStore.module(id: id)
+    }
+
+    func setActive(_ module: SourceModule) {
+        guard module.available else {
+            showToast("该源不可用")
+            return
+        }
+        activeModuleID = module.id
+        showSourceCenter = false
+        showToast("已切换：\(module.name)")
+    }
+
+    // MARK: - 导入（含 adult 二次确认与导入审核）
+
+    @discardableResult
+    func importGuoApp(manifestData: Data, mainJS: Data?) -> Result<SourceModule, Error> {
+        do {
+            if settings.importReview && manifestData.isEmpty {
+                return .failure(ImportError.emptyImport)
+            }
+            let module = try installer.installGuoApp(manifestData: manifestData, mainJS: mainJS)
+            if module.adult && !settings.adultAllowed {
+                mutateStore { $0.upsert(module) }
+                return .success(module)  // 导入成功但保持禁用，提示需二次确认
+            }
+            mutateStore { $0.upsert(module) }
+            return .success(module)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func importFongMi(text: String, name: String) -> Result<SourceModule, Error> {
+        do {
+            let config = try FongMiConfigParser.parse(text)
+            let unavailable = config.sites.filter { !$0.enabled }.count
+            let jsCount = config.sites.filter { $0.engine == .jsSpider }.count
+            let jarCount = config.sites.filter { $0.engine == .needCloudBridge }.count
+            // 域名白名单：站点 api host + parses 域名（M3-1 云解析链）
+            let siteHosts = config.sites.compactMap { URL(string: $0.api)?.host }
+            let parseHosts = config.parses.compactMap { URL(string: $0.url)?.host }
+            let module = SourceModule(
+                id: "fongmi.\(abs(name.hashValue))",
+                name: name,
+                version: "1.0",
+                origin: .fongmi, kind: .vod,
+                hosts: Array(Set(siteHosts + parseHosts).filter { !$0.isEmpty }),
+                enabled: false, available: true,
+                compatibilityBadge: "\(config.sites.count) 站 · \(jsCount) JS · \(jarCount) 需云桥"
+                    + (config.parses.isEmpty ? " · 无 parses" : " · \(config.parses.count) 解析"),
+                engine: .nativeDeclared,
+                sites: config.sites,
+                parses: config.parses
+            )
+            mutateStore { $0.upsert(module) }
+            _ = unavailable
+            return .success(module)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func importBT(manifestData: Data) -> Result<SourceModule, Error> {
+        do {
+            let module = try installer.installBT(manifestData: manifestData)
+            mutateStore { $0.upsert(module) }
+            return .success(module)
+        } catch {
+            return .failure(error)
+        }
+    }
+}
+
+enum ImportError: LocalizedError {
+    case emptyImport
+    var errorDescription: String? {
+        switch self {
+        case .emptyImport: return "导入内容为空"
+        }
+    }
+}

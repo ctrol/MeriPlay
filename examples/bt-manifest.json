@@ -1,0 +1,22 @@
+{
+  "schema": "meriplay/v1",
+  "id": "com.user.bt.demo.library",
+  "name": "示例 BT 模块（占位，指向用户自有站点）",
+  "version": "1.0.0",
+  "type": "bt",
+  "adult": false,
+  "hosts": ["user-owned.example.local"],
+  "search": {
+    "url": "https://user-owned.example.local/search?q={keyword}",
+    "page": "&page={page}",
+    "selectors": {
+      "row": ".result",
+      "title": ".title",
+      "size": ".size",
+      "seeds": ".seeds",
+      "magnet": "a.magnet@href"
+    }
+  },
+  "parser": { "name": "BtRuleParser", "version": 1 },
+  "sha256": ""
+}

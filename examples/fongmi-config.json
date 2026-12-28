@@ -1,0 +1,19 @@
+// MeriPlay FongMi 订阅样例（合规演示：全部为占位地址，无真实站源）
+// 覆盖：// 注释头、spider md5 三段式、type 0/3 站点（验证 S-03 分流标注）
+{
+  "spider": "https://demo.example.local/spider/Demo.jar;md5;00000000000000000000000000000000",
+  "wallpaper": "https://demo.example.local/wall.jpg",
+  "sites": [
+    { "key": "demo_http", "name": "演示HTTP站", "type": 0, "api": "https://demo.example.local/api.php/provide/vod" },
+    { "key": "demo_js", "name": "演示JS站", "type": 3, "api": "https://demo.example.local/spider/demo.js" },
+    { "key": "demo_jar", "name": "演示JAR站", "type": 3, "api": "csp_DemoJar" }
+  ],
+  "parses": [
+    { "name": "Json并发", "type": 1, "url": "https://demo.example.local/jx?url=" },
+    { "name": "Json扩展", "type": 2, "url": "https://demo.example.local/jx2?url=" },
+    { "name": "网页嗅探", "type": 0, "url": "https://demo.example.local/webview?url=" }
+  ],
+  "lives": [
+    { "name": "演示直播", "type": 0, "url": [{ "url": "https://demo.example.local/live.txt", "name": "TXT" }] }
+  ]
+}

@@ -371,8 +371,10 @@ public enum FongMiMapper {
     /// → 线路名 → [Episode]，选集 raw 编码 `<flag>@<id>`。
     public static func playLines(from: String, urls: String, sourceId: String,
                                  siteKey: String, originID: String) -> [String: [Episode]] {
-        let lineNames = from.split(separator: "$$$").map(String.init)
-        let lineURLs = urls.split(separator: "$$$").map(String.init)
+        // components(separatedBy:) 而非 split(separator: "$$$")：后者需 macOS 13+，
+        // 高于 Package.swift 的 macOS 12 部署目标；filter 保持 split 省略空段的语义。
+        let lineNames = from.components(separatedBy: "$$$").filter { !$0.isEmpty }
+        let lineURLs = urls.components(separatedBy: "$$$").filter { !$0.isEmpty }
         guard !lineURLs.isEmpty else { return [:] }
         var lines: [String: [Episode]] = [:]
         for (index, rawLine) in lineURLs.enumerated() {

@@ -114,7 +114,7 @@ jobs:
           (cd build/ipa && zip -qry ../MeriPlay-${{ steps.ver.outputs.version }}-unsigned.ipa Payload)
 
       - name: 合规扫描（§3.3.5）
-        run: bash scripts/compliance-scan.sh build/ipa/MeriPlay.app
+        run: bash scripts/compliance-scan.sh build/ipa/Payload/MeriPlay.app
 
       - name: 生成 altstore.json（从 IPA 反向抽取，§3.3.5）
         run: python3 scripts/gen-altstore.py \
@@ -126,9 +126,7 @@ jobs:
 
       - name: 生成 SHA256SUMS
         run: |
-          cd build/ipa
-          shasum -a 256 MeriPlay-${{ steps.ver.outputs.version }}-unsigned.ipa altstore.json > ../../SHA256SUMS || true
-          shasum -a 256 MeriPlay-${{ steps.ver.outputs.version }}-unsigned.ipa > ../SHA256SUMS.txt
+          shasum -a 256 build/ipa/MeriPlay-${{ steps.ver.outputs.version }}-unsigned.ipa altstore.json > build/SHA256SUMS.txt
 
       - name: 上传 artifact
         uses: actions/upload-artifact@v4

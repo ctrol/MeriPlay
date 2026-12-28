@@ -7,7 +7,9 @@ platform :ios, '15.5'
 use_frameworks! :linkage => :dynamic
 
 target 'MeriPlay' do
-  pod 'MobileVLCKit', '~> 3.6.2'
+  # 3.6.2 在 CocoaPods trunk 无对应 spec（3.6 仅 beta，稳定线已到 3.7.x），
+  # 精确锁定已验证存在的 3.7.5，避免解析到不存在或预发布版本。
+  pod 'MobileVLCKit', '3.7.5'
 end
 
 post_install do |installer|

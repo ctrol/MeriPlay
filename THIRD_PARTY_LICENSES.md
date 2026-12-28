@@ -7,7 +7,7 @@ MeriPlay（美梨）在「我的 › 关于与使用条款」页同步展示本�
 | --- | --- | --- | --- | --- |
 | QuickJS-NG **v0.19.0**（vendored 源码，`Sources/CQuickJS/`） | MIT | JS 模块 / JS 蜘蛛解释执行（纯解释器，无 JIT；静态编入；不含 quickjs-libc） | **已接入（M2-1）** | 版权声明已随 `LICENSE` 保留；关于页列明库名、版本与许可 |
 | libtorrent **v2.0.16**（vendored 源码，`Sources/CLibtorrent/libtorrent/`） + Boost 1.84.0 头闭包（`Sources/CLibtorrent/boost/`） | BSD-3-Clause + Boost Software License 1.0 | BT/磁力边下边播（`LibtorrentEngine`，无 OpenSSL：内置 SHA-1/SHA-256/RC4） | **已接入（M2-3）** | 版权与许可声明随 `NOTICE.md` / `LICENSE` 保留；关于页列明库名、版本与许可 |
-| MobileVLCKit 3.6.x（CocoaPods `~> 3.6.2`，见 `Podfile`） | LGPLv2.1 | 兼容解码引擎（MKV/AVI/TS/FLV/RTMP/RTSP），`VLCPlayerEngine` | **已接入（M2-2）** | **动态框架链接**（`use_frameworks! :linkage => :dynamic`，LGPL 允许的可替换方式）；官方二进制不含 GPL 插件；关于页列明库名、版本、许可与源码获取途径 |
+| MobileVLCKit 3.7.5（CocoaPods 精确锁定 `3.7.5`，见 `Podfile`） | LGPLv2.1 | 兼容解码引擎（MKV/AVI/TS/FLV/RTMP/RTSP），`VLCPlayerEngine` | **已接入（M2-2）** | **动态框架链接**（`use_frameworks! :linkage => :dynamic`，LGPL 允许的可替换方式）；官方二进制不含 GPL 插件；关于页列明库名、版本、许可与源码获取途径 |
 | ZIPFoundation | MIT | GuoApp 模块 zip 安装 | M1 | 版权声明保留 |
 
 **明确不打包**：

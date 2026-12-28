@@ -9,7 +9,7 @@
 
 ```
 project.yml                 XcodeGen 工程定义（.xcodeproj 不入仓，CI 生成）
-Podfile                     MobileVLCKit ~> 3.6.2（LGPL-2.1 动态框架链接；Pods/ 不入仓）
+Podfile                     MobileVLCKit 3.7.5（LGPL-2.1 动态框架链接；Pods/ 不入仓）
 Packages/MeriCore/          领域层（无 UI 依赖；macOS/Linux 可 swift test）
   Sources/CQuickJS/         QuickJS-NG v0.19.0 vendored 源码（MIT，见 NOTICE.md）
   Sources/CLibtorrent/      libtorrent v2.0.16 + Boost 1.84 头闭包 + mt_* C ABI 门面（BSD/BSL，见 NOTICE.md）

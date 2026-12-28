@@ -17,14 +17,14 @@ else
 fi
 
 # 2. IPA 内不得包含可执行代码模块 / 私钥 / 描述文件 / 站源清单（§3.3.4）
-if find "$APP" -name "*.jar" -o -name "main.js" -o -name "*.mobileprovision" -o -name "manifest.json" -o -name "bt-manifest.json" | grep -q .; then
+if [ -n "$(find "$APP" \( -name "*.jar" -o -name "main.js" -o -name "*.mobileprovision" -o -name "manifest.json" -o -name "bt-manifest.json" \) -print -quit)" ]; then
   fail "发现违禁文件（jar/main.js/manifest/描述文件）"
 else
   ok "无违禁文件（模块与脚本均为用户运行时导入）"
 fi
 
 # 3. 私钥文件
-if find "$APP" \( -name "*.pem" -o -name "*.p12" -o -name "*.key" \) | grep -q .; then
+if [ -n "$(find "$APP" \( -name "*.pem" -o -name "*.p12" -o -name "*.key" \) -print -quit)" ]; then
   fail "发现疑似私钥文件"
 else
   ok "无私钥文件"

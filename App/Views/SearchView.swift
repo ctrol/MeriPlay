@@ -184,7 +184,7 @@ struct SearchView: View {
                 let engine = try model.engineFactory.btSearchEngine(for: module)
                 let results = try await engine.search(keyword: keyword, page: 1)
                 found.append(contentsOf: results.prefix(30))
-            } catch ModuleEngineFactory.EngineError.unsupported {
+            } catch ModuleEngineFactory.EngineError.unsupported(_) {
                 errors.append("[\(module.name)] 缺少 BtRuleParser v1 规则")
             } catch {
                 errors.append("[\(module.name)] \((error as? LocalizedError)?.errorDescription ?? "搜索失败")")
@@ -262,43 +262,39 @@ struct SearchView: View {
     }
 
     func searchOne(module: SourceModule, keyword: String) async -> [String] {
-        do {
-            let sources: [(String, VodSearchEngine)]
-            if module.origin == .fongmi, let sites = module.sites {
-                var list: [(String, VodSearchEngine)] = []
-                for site in sites.filter({ $0.enabled }) {
-                    if let engine = try? await model.engineFactory.fongmiEngine(for: module, siteKey: site.key) as? VodSearchEngine {
-                        list.append((site.name, engine))
-                    }
+        let sources: [(String, VodSearchEngine)]
+        if module.origin == .fongmi, let sites = module.sites {
+            var list: [(String, VodSearchEngine)] = []
+            for site in sites.filter({ $0.enabled }) {
+                if let engine = try? await model.engineFactory.fongmiEngine(for: module, siteKey: site.key) as? VodSearchEngine {
+                    list.append((site.name, engine))
                 }
-                sources = list
-            } else if let engine = try? model.engineFactory.engine(for: module) as? VodSearchEngine {
-                sources = [(module.name, engine)]
-            } else {
-                return []
             }
-            // 站点级并发（≤5，由上层分批控制；此处每源 8s 超时）
-            var out: [String] = []
-            for batch in stride(from: 0, to: sources.count, by: 5).map({ Array(sources[$0..<min($0 + 5, sources.count)]) }) {
-                let lines = await withTaskGroup(of: [String].self) { group in
-                    for (name, engine) in batch {
-                        group.addTask {
-                            guard let items = try? await withTimeout(8, {
-                                try await engine.search(keyword: keyword, page: 1)
-                            }) else { return [] }
-                            return items.prefix(10).map { "[\(name)] \($0.title)\($0.remark.map { "（\($0)）" } ?? "")" }
-                        }
-                    }
-                    var acc: [String] = []
-                    for await part in group { acc.append(contentsOf: part) }
-                    return acc
-                }
-                out.append(contentsOf: lines)
-            }
-            return out
-        } catch {
-            return ["[\(module.name)] 搜索失败：\(error.localizedDescription)"]
+            sources = list
+        } else if let engine = try? model.engineFactory.engine(for: module) as? VodSearchEngine {
+            sources = [(module.name, engine)]
+        } else {
+            return []
         }
+        // 站点级并发（≤5，由上层分批控制；此处每源 8s 超时）
+        var out: [String] = []
+        for batch in stride(from: 0, to: sources.count, by: 5).map({ Array(sources[$0..<min($0 + 5, sources.count)]) }) {
+            let lines = await withTaskGroup(of: [String].self) { group in
+                for (name, engine) in batch {
+                    group.addTask {
+                        guard let items = try? await withTimeout(8, {
+                            try await engine.search(keyword: keyword, page: 1)
+                        }) else { return [] }
+                        return items.prefix(10).map { "[\(name)] \($0.title)\($0.remark.map { "（\($0)）" } ?? "")" }
+                    }
+                }
+                var acc: [String] = []
+                for await part in group { acc.append(contentsOf: part) }
+                return acc
+            }
+            out.append(contentsOf: lines)
+        }
+        return out
     }
 
     func withTimeout<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {

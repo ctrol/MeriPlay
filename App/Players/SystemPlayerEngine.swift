@@ -1,6 +1,7 @@
 import Foundation
 import AVKit
 import UIKit
+import MeriCore
 
 /// AVPlayer 主引擎（§3.1）：
 /// - HLS/MP4/MOV 原生最优，支持 PiP（P-05）与后台音频

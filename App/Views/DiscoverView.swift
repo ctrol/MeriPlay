@@ -83,7 +83,7 @@ struct DiscoverView: View {
                     category: categories.first?.id ?? "", page: 1)
                 items = list
                 model.showToast("已加载 \(list.count) 条目（\(module.origin.label) · QuickJS）")
-            } catch ModuleEngineFactory.EngineError.builtinModule, ModuleEngineFactory.EngineError.unsupported {
+            } catch ModuleEngineFactory.EngineError.builtinModule, ModuleEngineFactory.EngineError.unsupported(_) {
                 items = placeholderItems(module)
             } catch {
                 // 沙箱异常 / 白名单拦截 / 网络失败：回退占位并如实提示
@@ -110,7 +110,7 @@ struct DiscoverView: View {
                 let (list, _) = try await engine.catalogPage(category: category?.id ?? "", page: 1)
                 items = list
                 model.showToast("已加载 \(list.count) 条（\(site.name)\(category.map { " · \($0.name)" } ?? "")）")
-            } catch ModuleEngineFactory.EngineError.bridgeNotConfigured {
+            } catch ModuleEngineFactory.EngineError.bridgeNotConfigured(_) {
                 items = placeholderItems(module)
                 model.showToast("「\(site.name)」为 JAR 站点：请在「我的 → 云桥」配置自部署服务")
             } catch {

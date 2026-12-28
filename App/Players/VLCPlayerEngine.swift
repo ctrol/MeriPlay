@@ -1,6 +1,7 @@
 import Foundation
 import MobileVLCKit
 import UIKit
+import MeriCore
 
 /// MobileVLCKit 兼容引擎（§3.1 / M2-2）：
 /// - 覆盖 MKV/AVI/TS/FLV/RTMP/RTSP 等系统引擎不支持的容器与协议
@@ -32,7 +33,7 @@ final class VLCPlayerEngine: NSObject, MeriPlayerEngine, VLCMediaPlayerDelegate 
         player.drawable = canvas
         // prepare 先于 attach 的场景：此刻应用 pending 媒体
         if let url = pendingURL {
-            let pending = (pendingURL: url, rate: pendingRate, autoplay: pendingAutoplay, resume: pendingResume)
+            let pending = (url: url, rate: pendingRate, autoplay: pendingAutoplay, resume: pendingResume)
             pendingURL = nil
             applyMedia(url: pending.url, rate: pending.rate, autoplay: pending.autoplay, resumeAt: pending.resume)
         }
@@ -94,10 +95,10 @@ final class VLCPlayerEngine: NSObject, MeriPlayerEngine, VLCMediaPlayerDelegate 
 
     // MARK: - VLCMediaPlayerDelegate
 
-    func mediaPlayerStateChanged(_ aState: VLCMediaPlayerState) {
+    func mediaPlayerStateChanged(_ aNotification: Notification!) {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.tornDown else { return }
-            switch aState {
+            switch self.player.state {
             case .buffering, .opening:
                 self.onState?(.buffering)
             case .playing:
@@ -115,11 +116,11 @@ final class VLCPlayerEngine: NSObject, MeriPlayerEngine, VLCMediaPlayerDelegate 
         }
     }
 
-    func mediaPlayerTimeChanged(_ aTime: VLCTime) {
+    func mediaPlayerTimeChanged(_ aNotification: Notification!) {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.tornDown else { return }
-            let position = Double(aTime.intValue) / 1000.0
-            let duration = Double(self.player.mediaLength.intValue) / 1000.0
+            let position = Double(self.player.time.intValue) / 1000.0
+            let duration = Double(self.player.media?.length.intValue ?? 0) / 1000.0
             self.onTimeTick?(position, duration.isFinite && duration > 0 ? duration : 0)
         }
     }

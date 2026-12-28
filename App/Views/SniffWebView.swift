@@ -144,7 +144,6 @@ struct SniffWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         let handler = SniffScriptHandler(plan: plan, onCandidate: onCandidate)
         config.userContentController.add(handler, name: "meriplaySniff")
-        config.javaScriptEnabled = true
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = handler
         webView.isOpaque = false

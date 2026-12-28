@@ -14,10 +14,15 @@ from datetime import datetime, timezone
 
 def read_plist_from_ipa(ipa_path: str, inner_path: str):
     with zipfile.ZipFile(ipa_path) as z:
-        names = [n for n in z.namelist() if inner_path in n]
-        if not names:
+        names = z.namelist()
+        # 精确匹配主 App 的 Info.plist，避免误读 Frameworks/PlugIns 内的同名文件
+        if inner_path in names:
+            return plistlib.loads(z.read(inner_path))
+        # 回退：非标准打包时按原逻辑取第一个含 Info.plist 的条目
+        fallback = [n for n in names if "Info.plist" in n]
+        if not fallback:
             return None
-        return plistlib.loads(z.read(names[0]))
+        return plistlib.loads(z.read(fallback[0]))
 
 
 def extract_permissions(info: dict) -> list[str]:
@@ -37,7 +42,7 @@ def main() -> None:
     parser.add_argument("--out", default="altstore.json")
     args = parser.parse_args()
 
-    info = read_plist_from_ipa(args.ipa, "Info.plist")
+    info = read_plist_from_ipa(args.ipa, "Payload/MeriPlay.app/Info.plist")
     if info is None:
         raise SystemExit("FAIL: IPA 内未找到 Info.plist")
 

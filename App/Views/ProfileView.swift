@@ -77,11 +77,30 @@ struct ProfileView: View {
 }
 
 /// 站源中心列表页（与 Sheet 复用同一内容视图）
-struct SourceCenterPage: View {    @EnvironmentObject var model: AppModel
+struct SourceCenterPage: View {
+    @EnvironmentObject var model: AppModel
+    @State private var kindSegment = 0
+    @State private var originFilter: OriginType?
+    @State private var enabledFilter = 0
+    @State private var importTarget: SourceCenterSheet.ImportKind?
+
     var body: some View {
-        SourceCenterContent()
+        SourceCenterContent(
+            kindSegment: $kindSegment,
+            originFilter: $originFilter,
+            enabledFilter: $enabledFilter,
+            onImport: { kind in importTarget = kind }
+        )
+        .environmentObject(model)
+        .navigationTitle("站源与模块")
+        .sheet(item: $importTarget) { kind in
+            switch kind {
+            case .fongmi: ImportFongMiView()
+            case .guoapp: ImportGuoAppView()
+            case .bt: ImportBTView()
+            }
             .environmentObject(model)
-            .navigationTitle("站源与模块")
+        }
     }
 }
 
@@ -264,11 +283,11 @@ struct CloudBridgeSettingsPage: View {
             Section {
                 TextField("https://your-server.example.com", text: $serverURL)
                     .keyboardType(.URL)
-                    .autocapitalization(.none)
-                    .disableAutocorrection(true)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
                 TextField("访问令牌（可选）", text: $token)
-                    .autocapitalization(.none)
-                    .disableAutocorrection(true)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
             } header: {
                 Text("云桥服务端")
             } footer: {

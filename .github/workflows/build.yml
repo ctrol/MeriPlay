@@ -62,7 +62,7 @@ jobs:
         if: env.BUILD_IPA == 'true'
         run: |
           pod install --repo-update
-          test -f MeriPlay.xcworkspace || { echo "pod install 未生成 workspace"; exit 1; }
+          test -d MeriPlay.xcworkspace || { echo "pod install 未生成 workspace"; exit 1; }
 
       - name: 注入版本号
         if: env.BUILD_IPA == 'true'

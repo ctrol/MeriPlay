@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// 云桥配置（S-08，可选、用户自建）：用户在自己部署的服务端运行 JAR 爬虫，
 /// App 仅作为 HTTP 客户端消费 CatVod `Result` JSON；MeriPlay 不托管不分发任何云桥。
@@ -83,12 +86,15 @@ public final class CloudBridgeEngine: JSModuleEngine, VodSearchEngine, @unchecke
     static func isPrivateHost(_ host: String) -> Bool {
         let lower = host.lowercased()
         if lower == "localhost" || lower == "::1" || lower.hasSuffix(".local") { return true }
-        if lower.hasPrefix("127.") { return true }
-        for prefix in ["10.", "192.168."] where lower.hasPrefix(prefix) { return true }
-        if lower.hasPrefix("172.") {
-            let parts = lower.split(separator: ".")
-            if let second = parts.dropFirst().first, let v = Int(second), (16...31).contains(v) { return true }
-        }
+        // 仅 IPv4 字面量按网段判定，避免 "10.evil.org" 这类域名被前缀误判
+        let octets = lower.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4,
+              octets.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }),
+              let a = Int(octets[0]), let b = Int(octets[1]),
+              octets.allSatisfy({ (Int($0) ?? 256) <= 255 }) else { return false }
+        if a == 127 || a == 10 { return true }
+        if a == 192 && b == 168 { return true }
+        if a == 172 && (16...31).contains(b) { return true }
         return false
     }
 
@@ -205,7 +211,8 @@ public final class CloudBridgeEngine: JSModuleEngine, VodSearchEngine, @unchecke
         if urlString.isEmpty {
             guard !playURL.isEmpty else { throw CloudBridgeError.badResponse("player 未返回 url") }
             urlString = playURL + id
-        } else if !playURL.isEmpty, !urlString.lowercased().hasPrefix("http") {
+        } else if !playURL.isEmpty, !urlString.hasPrefix(playURL),
+                      parse || !urlString.lowercased().hasPrefix("http") {
             urlString = playURL + urlString
         }
         guard let url = URL(string: urlString) else {

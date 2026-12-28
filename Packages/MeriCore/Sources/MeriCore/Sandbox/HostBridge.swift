@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// QuickJS-NG 宿主桥接接口（S-12 / §3.2 host.* 能力表）。
 /// M2 由 QuickJS C 桥接层把 JS 侧 `host.*` 调用映射到该协议；

@@ -1,4 +1,8 @@
+import CQuickJS
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// 引擎方言：GuoApp api 1/2（`__exports.categories/...`）与 FongMi JS 蜘蛛
 /// （全局 `init/homeContent/...`）共用同一个 QuickJS 运行时，导出契约不同。
@@ -63,7 +67,7 @@ public extension QuickJSEngine {
     // MARK: - FongMi 契约 → 统一模型
 
     func spiderCategories() async throws -> [MediaCategory] {
-        try await runOnJSQueue {
+        return try await runOnJSQueue { [self] in
             guard let obj = try callGlobalFunction(name: "homeContent", args: "false"),
                   let dict = obj as? [String: Any] else {
                 throw SandboxError.invalidExport("homeContent 应返回 {class, filters}")
@@ -88,14 +92,14 @@ public extension QuickJSEngine {
         }
     }
 
-    func spiderCatalog(tid: String, page: Int, extend: String) async throws -> ([MediaItem], hasMore: Bool) {
-        try await runOnJSQueue {
+    func spiderCatalog(tid: String, page: Int, extend: String) async throws -> (list: [MediaItem], hasMore: Bool) {
+        return try await runOnJSQueue { [self] in
             let args = "\(jsonLiteral(tid)), \(page), false, \(jsonLiteral(extend))"
             guard let obj = try callGlobalFunction(name: "categoryContent", args: args),
                   let dict = obj as? [String: Any] else {
                 throw SandboxError.invalidExport("categoryContent 应返回 {list}")
             }
-            let list = FongMiMapper.vodList(dict["list"], sourceId: moduleID)
+            let list = FongMiMapper.vodList(dict["list"], sourceId: moduleID, siteKey: siteKey ?? "")
             let pagecount = FongMiMapper.number(dict["pagecount"])
             let hasMore = pagecount.map { page < $0 } ?? false
             return (list, hasMore)
@@ -103,8 +107,8 @@ public extension QuickJSEngine {
     }
 
     func spiderDetail(id: String) async throws -> MediaDetail {
-        try await runOnJSQueue {
-            let vodID = FongMiMapper.stripSitePrefix(id, siteKey: siteKey)
+        return try await runOnJSQueue { [self] in
+            let vodID = FongMiMapper.stripSitePrefix(id, siteKey: siteKey ?? "")
             guard let obj = try callGlobalFunction(name: "detailContent", args: jsonLiteral(vodID)),
                   let dict = obj as? [String: Any],
                   let list = dict["list"] as? [[String: Any]],
@@ -116,7 +120,7 @@ public extension QuickJSEngine {
             let rawID = FongMiMapper.string(vod["vod_id"]) ?? vodID
             let item = MediaItem(
                 sourceId: moduleID,
-                originId: FongMiMapper.makeOriginID(siteKey: siteKey, originID: rawID),
+                originId: FongMiMapper.makeOriginID(siteKey: siteKey ?? "", originID: rawID),
                 title: title,
                 cover: FongMiMapper.string(vod["vod_pic"]).flatMap(URL.init(string:)),
                 remark: FongMiMapper.string(vod["vod_remarks"]),
@@ -127,7 +131,7 @@ public extension QuickJSEngine {
             let lines = FongMiMapper.playLines(
                 from: FongMiMapper.string(vod["vod_play_from"]) ?? "",
                 urls: FongMiMapper.string(vod["vod_play_url"]) ?? "",
-                sourceId: moduleID, siteKey: siteKey, originID: rawID)
+                sourceId: moduleID, siteKey: siteKey ?? "", originID: rawID)
             return MediaDetail(
                 item: item,
                 description: FongMiMapper.string(vod["vod_content"]),
@@ -139,35 +143,35 @@ public extension QuickJSEngine {
     }
 
     func spiderSearch(keyword: String, page: Int) async throws -> [MediaItem] {
-        try await runOnJSQueue {
+        return try await runOnJSQueue { [self] in
             // 优先 searchContentPage(key, quick, pg)，回退 searchContent(key, quick)
             if let obj = try callGlobalFunction(
                 name: "searchContentPage", args: "\(jsonLiteral(keyword)), false, \(page)") {
-                return FongMiMapper.vodList((obj as? [String: Any])?["list"], sourceId: moduleID)
+                return FongMiMapper.vodList((obj as? [String: Any])?["list"], sourceId: moduleID, siteKey: siteKey ?? "")
             }
             guard let obj = try callGlobalFunction(name: "searchContent", args: "\(jsonLiteral(keyword)), false"),
                   let dict = obj as? [String: Any] else {
                 throw SandboxError.notImplemented("蜘蛛未实现 searchContent / searchContentPage")
             }
-            return FongMiMapper.vodList(dict["list"], sourceId: moduleID)
+            return FongMiMapper.vodList(dict["list"], sourceId: moduleID, siteKey: siteKey ?? "")
         }
     }
 
     func spiderHomeVod() async throws -> [MediaItem] {
-        try await runOnJSQueue {
+        return try await runOnJSQueue { [self] in
             guard let obj = try callGlobalFunction(name: "homeVideoContent", args: ""),
                   let dict = obj as? [String: Any] else {
                 return []
             }
-            return FongMiMapper.vodList(dict["list"], sourceId: moduleID)
+            return FongMiMapper.vodList(dict["list"], sourceId: moduleID, siteKey: siteKey ?? "")
         }
     }
 
     func spiderPlayer(flag: String, episodeID: String) async throws -> MediaSource {
-        try await runOnJSQueue {
+        return try await runOnJSQueue { [self] in
             let args = "\(jsonLiteral(flag)), \(jsonLiteral(episodeID)), ''"
-            guard let obj = try callGlobalFunction(name: "playerContent", args: args),
-                  let dict = obj as? [String: Any],
+            let obj = try callGlobalFunction(name: "playerContent", args: args)
+            guard let dict = obj as? [String: Any],
                   FongMiMapper.number(dict["code"]).map({ $0 == 1 }) ?? true else {
                 let msg = (obj as? [String: Any]).flatMap { FongMiMapper.string($0["msg"]) } ?? "无结果"
                 throw SandboxError.scriptFailure("playerContent 失败：\(msg)")
@@ -180,7 +184,8 @@ public extension QuickJSEngine {
                     throw SandboxError.invalidExport("playerContent 未返回可播放 url")
                 }
                 urlString = playURL + episodeID   // parse=1：解析页 + 播放页地址
-            } else if !playURL.isEmpty, !urlString.lowercased().hasPrefix("http") {
+            } else if !playURL.isEmpty, !urlString.hasPrefix(playURL),
+                      parse || !urlString.lowercased().hasPrefix("http") {
                 urlString = playURL + urlString
             }
             if urlString.lowercased().hasPrefix("magnet:") {
@@ -262,7 +267,7 @@ public struct FongMiSpiderLoader: Sendable {
             return nil
         }
         if api.lowercased().hasPrefix("js:") {
-            let code = String(api.dropFirst(3))
+            let code = String(api.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             return Resolved(js: code, baseURL: site.ext)
         }
@@ -284,7 +289,7 @@ public struct FongMiSpiderLoader: Sendable {
     public func resolve(site: FongMiSite, extraHosts: [String] = []) async throws -> Resolved {
         let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines)
         if api.lowercased().hasPrefix("js:") {
-            let code = String(api.dropFirst(3))
+            let code = String(api.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw SpiderError.inlineEmpty
             }
@@ -334,11 +339,13 @@ public enum FongMiMapper {
 
     /// 统一 ID：`<siteKey>:<vodId>`（sourceId 级仍为模块 id，unifiedID 再叠加）
     public static func makeOriginID(siteKey: String, originID: String) -> String {
-        originID.hasPrefix("\(siteKey):") ? originID : "\(siteKey):\(originID)"
+        if siteKey.isEmpty { return originID }
+        return originID.hasPrefix("\(siteKey):") ? originID : "\(siteKey):\(originID)"
     }
 
     public static func stripSitePrefix(_ id: String, siteKey: String) -> String {
-        id.hasPrefix("\(siteKey):") ? String(id.dropFirst(siteKey.count + 1)) : id
+        if siteKey.isEmpty { return id }
+        return id.hasPrefix("\(siteKey):") ? String(id.dropFirst(siteKey.count + 1)) : id
     }
 
     /// CatVod list → MediaItem（vod_id / vod_name / vod_pic / vod_remarks）

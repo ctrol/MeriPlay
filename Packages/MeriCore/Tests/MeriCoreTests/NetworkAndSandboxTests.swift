@@ -51,7 +51,7 @@ final class NetworkAndSandboxTests: XCTestCase {
     func testMagnetBase32() throws {
         // Base32(btih 20 bytes) 长度 32
         let magnet = try MagnetParser.parse(
-            "magnet:?xt=urn:btih:AABBCCDDEEFF00112233445566778899&dn=x")
+            "magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&dn=x")
         XCTAssertNotNil(magnet)
         XCTAssertTrue(magnet.isBase32)
         XCTAssertEqual(magnet.infoHash.count, 40)
@@ -93,7 +93,7 @@ final class NetworkAndSandboxTests: XCTestCase {
         let pool = QuickJSContextPool()
         var runtimes: [FakeRuntime] = []
         for i in 0..<6 {
-            let rt = try pool.acquire(moduleID: "m\(i)") { FakeRuntime(moduleID: $0) }
+            let rt = try pool.acquire(moduleID: "m\(i)") { FakeRuntime(moduleID: $0) } as! FakeRuntime
             runtimes.append(rt)
         }
         XCTAssertEqual(pool.activeCount(), 6)
@@ -103,7 +103,7 @@ final class NetworkAndSandboxTests: XCTestCase {
         XCTAssertTrue(runtimes[0].destroyed)
         XCTAssertFalse(runtimes[1].destroyed)
         // 命中缓存
-        let same = try pool.acquire(moduleID: "m3") { FakeRuntime(moduleID: $0) }
+        let same = try pool.acquire(moduleID: "m3") { FakeRuntime(moduleID: $0) } as! FakeRuntime
         XCTAssertTrue(same === runtimes[3])
     }
 

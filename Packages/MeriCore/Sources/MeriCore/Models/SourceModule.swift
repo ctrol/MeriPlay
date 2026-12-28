@@ -115,3 +115,15 @@ public struct BTSearchRule: Codable, Hashable, Sendable {
         self.selectors = selectors
     }
 }
+
+extension BTSearchRule {
+    private enum CodingKeys: String, CodingKey { case url, page, selectors }
+
+    /// manifest 的 search 可省略 selectors（安装时不强制，搜索时再校验 row）
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        url = try container.decode(String.self, forKey: .url)
+        page = try container.decodeIfPresent(String.self, forKey: .page)
+        selectors = try container.decodeIfPresent([String: String].self, forKey: .selectors) ?? [:]
+    }
+}

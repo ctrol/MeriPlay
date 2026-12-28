@@ -70,6 +70,10 @@ targets:
       - path: Packages/MeriCore/Tests/MeriCoreTests
     dependencies:
       - package: MeriCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.meriplay.ios.tests
+        GENERATE_INFOPLIST_FILE: "YES"
 schemes:
   MeriPlay:
     build:

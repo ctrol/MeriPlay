@@ -40,7 +40,7 @@ final class InstallerTests: XCTestCase {
         XCTAssertEqual(module.compatibilityBadge, "JS-Module · QuickJS 沙箱")
         XCTAssertFalse(module.enabled)   // 默认停用，由用户启用
         XCTAssertTrue(FileManager.default.fileExists(
-            at: root.appendingPathComponent(module.id).appendingPathComponent("main.js").path))
+            atPath: root.appendingPathComponent(module.id).appendingPathComponent("main.js").path))
     }
 
     func testGuoAppInstallWithoutMainJSHasParser() throws {
@@ -76,7 +76,7 @@ final class InstallerTests: XCTestCase {
         // 长输入跨块校验
         let long = Data(repeating: 0x61, count: 1_000_000)
         XCTAssertEqual(SHA256.hex(long),
-                       "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e047d5694fd2b8b7b")
+                       "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
     }
 
     func testSHA256MismatchThrows() throws {

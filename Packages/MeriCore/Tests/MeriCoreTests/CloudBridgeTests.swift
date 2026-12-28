@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 @testable import MeriCore
 
 /// URLProtocol 桩：离线模拟云桥服务端。

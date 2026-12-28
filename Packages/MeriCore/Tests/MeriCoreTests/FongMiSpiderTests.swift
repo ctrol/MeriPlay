@@ -6,6 +6,7 @@ final class FongMiSpiderTests: XCTestCase {
 
     func makeEngine() -> (QuickJSEngine, StaticHostBridge) {
         let engine = QuickJSEngine(moduleID: "fongmi.demo::demo")
+        engine.siteKey = "demo"
         let bridge = StaticHostBridge()
         engine.installBridge(bridge)
         return (engine, bridge)
@@ -38,12 +39,12 @@ final class FongMiSpiderTests: XCTestCase {
         engine.dialect = .guoappAPI   // 直接调用全局函数验证兼容层
         let obj = try engine.callGlobalFunction(name: "homeContent", args: "false")
         let dict = try XCTUnwrap(obj as? [String: Any])
-        XCTAssertEqual(dict["rowCount"] as? Int, 3)
+        XCTAssertEqual(dict["rowCount"] as? Int, 2)
         XCTAssertEqual(dict["firstText"] as? String, "影片一")
         XCTAssertEqual(dict["firstHref"] as? String, "https://demo.example.local/v/1")
         XCTAssertEqual(dict["secondHref"] as? String, "https://cdn.demo.example.local/v/2")
         XCTAssertEqual(dict["inner"] as? String, "4K")
-        XCTAssertEqual(dict["idHref"] as? String, "https://demo.example.local/v/3")
+        XCTAssertEqual(dict["idHref"] as? String, "/v/3")
         XCTAssertEqual(dict["reqProbe"] as? Bool, true)
     }
 

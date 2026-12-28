@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 // MARK: - 云解析链（P-09，M3-1）
 
@@ -173,7 +176,7 @@ public struct ParseChainEngine: Sendable {
     // MARK: 嗅探计划（type 0 / 2 回退）
 
     func sniffPlan(parse: FongMiParse, pageURL: String, pageHeaders: [String: String]) -> SniffPlan {
-        let target = jxRequestURL(parse.url, pageURL: pageURL)
+        let target = Self.jxRequestURL(parse.url, pageURL: pageURL)
         let host = URL(string: target)?.host
         return SniffPlan(
             loadURL: URL(string: target)!,

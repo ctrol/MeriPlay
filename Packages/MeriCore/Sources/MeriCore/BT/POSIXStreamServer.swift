@@ -95,7 +95,7 @@ public final class POSIXStreamServer: LocalStreamService, @unchecked Sendable {
         lock.lock()
         running = false
         if listenFD >= 0 {
-            shutdown(listenFD, SHUT_RDWR)
+            shutdown(listenFD, Int32(SHUT_RDWR))
             close(listenFD)
             listenFD = -1
         }
@@ -282,7 +282,7 @@ public final class POSIXStreamServer: LocalStreamService, @unchecked Sendable {
         let path = String(tokens[1])
         let range = lines.first(where: { $0.lowercased().hasPrefix("range:") })?
             .dropFirst("range:".count).trimmingCharacters(in: CharacterSet.whitespaces)
-        return RawRequest(path: path, range: range.map(String.init))
+        return RawRequest(path: path, range: range)
     }
 
     private func writeResponse(fd: Int32, status: String, headers: [String: String], body: Data) {

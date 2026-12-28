@@ -15,7 +15,7 @@ final class ParserTests: XCTestCase {
         }
         """
         let obj = try JSONC.parseObject(text)
-        XCTAssertEqual(obj["sites"] as? [[String: Any]] ?? [], obj["sites"] as? [[String: Any]])
+        XCTAssertEqual((obj["sites"] as? [[String: Any]])?.count, 1)
         XCTAssertEqual((obj["spider"] as? String)?.hasPrefix("http://example.com/x.jar"), true)
     }
 

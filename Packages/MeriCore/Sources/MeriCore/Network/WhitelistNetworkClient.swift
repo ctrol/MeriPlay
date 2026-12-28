@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// 拦截与请求日志（S-10 / S-11 诊断台数据源）。脱敏：只记录域名与动作，不记录查询串。
 public final class InterceptionLog: @unchecked Sendable {
@@ -70,7 +73,9 @@ public final class WhitelistNetworkClient: @unchecked Sendable {
         } else {
             let config = URLSessionConfiguration.default
             config.timeoutIntervalForRequest = policy.timeout
+            #if canImport(Darwin)
             config.waitsForConnectivity = false
+            #endif
             self.session = URLSession(configuration: config)
         }
         self.log = log

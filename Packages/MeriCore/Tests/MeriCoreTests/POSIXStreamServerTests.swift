@@ -23,7 +23,7 @@ final class POSIXStreamServerTests: XCTestCase {
         func register(taskID: String, stall: Bool = false) -> URL {
             server.registerStream(
                 taskID: taskID, fileID: 0, totalSize: Int64(data.count),
-                readyRun: { [data] offset, want in
+                readyRun: { [data, size] offset, want in
                     if stall && offset > Int64(size) / 2 { return 0 }   // 后半永远未就绪
                     return want
                 },
@@ -52,7 +52,7 @@ final class POSIXStreamServerTests: XCTestCase {
         guard case .bytes(90, 99) = server.parseRange("bytes=-10", total: 100) else {
             return XCTFail("suffix -10")
         }
-        guard case .bytes(90, 99) = server.parseRange("bytes=-5000", total: 100) else {
+        guard case .bytes(0, 99) = server.parseRange("bytes=-5000", total: 100) else {
             return XCTFail("suffix 超界 clamp")
         }
         guard case .invalid = server.parseRange("bytes=200-300", total: 100) else {
@@ -134,11 +134,15 @@ final class POSIXStreamServerTests: XCTestCase {
         guard let host = url.host, let port = url.port else {
             throw URLError(.badURL)
         }
+        #if canImport(Glibc)
+        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #else
         let fd = socket(AF_INET, SOCK_STREAM, 0)
+        #endif
         guard fd >= 0 else { throw POSIXStreamServer.ServerError.socketFailed("socket") }
         defer { close(fd) }
 
-        var tv = timeval(tv_sec: timeout, tv_usec: 0)
+        var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
         var addr = sockaddr_in()
@@ -186,7 +190,7 @@ final class POSIXStreamServerTests: XCTestCase {
         let responseBody = body.dropFirst(head.utf8.count + 4)
 
         let lines = head.components(separatedBy: "\r\n")
-        let status = lines.first ?? ""
+        let status = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         var headers: [String: String] = [:]
         for line in lines.dropFirst() {
             let kv = line.split(separator: ":", maxSplits: 1)

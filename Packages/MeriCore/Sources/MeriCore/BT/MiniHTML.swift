@@ -191,14 +191,19 @@ public enum MiniHTML {
     public static func select(_ root: Node, _ chain: String) -> [Node] {
         let segments = chain.components(separatedBy: "&&").map { $0.trimmingCharacters(in: CharacterSet.whitespaces) }
         guard !segments.isEmpty, !segments[0].isEmpty else { return [] }
-        var current: [Node] = root.tag == "root"
-            ? descendants(root).filter { matchesUnit($0, segments[0]) }
-            : [root]
+        // 首段同样要匹配：从行节点出发时在后代中找（行自身命中也算，
+        // 如 select(row, ".result&&a.title")），不能直接把 root 当结果。
+        var current: [Node] = (matchesUnit(root, segments[0]) ? [root] : [])
+            + descendants(root).filter { matchesUnit($0, segments[0]) }
         for segment in segments.dropFirst() {
             guard !segment.isEmpty else { continue }
             var next: [Node] = []
+            var seen = Set<ObjectIdentifier>()
             for node in current {
-                next.append(contentsOf: descendants(node).filter { matchesUnit($0, segment) })
+                for found in descendants(node).filter({ matchesUnit($0, segment) })
+                where seen.insert(ObjectIdentifier(found)).inserted {
+                    next.append(found)
+                }
             }
             current = next
             if current.isEmpty { break }

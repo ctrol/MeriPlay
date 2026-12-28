@@ -141,7 +141,7 @@ final class QuickJSEngineTests: XCTestCase {
         let (engine, _) = makeEngine()   // 默认 16 MB
         try engine.loadModule(mainJS: "module.exports = {};", manifestJSON: "{}")
         XCTAssertThrowsError(try engine.evaluate(
-            "(function(){var s='x';for(var i=0;i<26;i++){s=s+s;}return s.length;})()")) { error in
+            "(function(){var a=new Uint8Array(32*1024*1024);a[0]=1;return a.length;})()")) { error in
             guard case SandboxError.scriptFailure = error else {
                 return XCTFail("应为 scriptFailure（内存超限异常）")
             }

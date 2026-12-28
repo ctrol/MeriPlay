@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 @testable import MeriCore
 
 /// M3-1 云解析链：JX JSON 直链 / Base64 / 嗅探计划 / 全失败浮出 / 工厂接线。

@@ -84,14 +84,14 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     public func categories() async throws -> [MediaCategory] {
         if dialect == .fongmiSpider { return try await spiderCategories() }
-        try await runOnJSQueue {
+        return try await runOnJSQueue { [self] in
             let object = try callExport("categories()")
             guard let list = object as? [[String: Any]] else {
                 throw SandboxError.invalidExport("categories 应返回 [{id, name}]")
             }
-            return list.compactMap {
-                guard let id = $0["id"] as? String,
-                      let name = $0["name"] as? String else { return nil }
+            return list.compactMap { entry -> MediaCategory? in
+                guard let id = entry["id"] as? String,
+                      let name = entry["name"] as? String else { return nil }
                 return MediaCategory(id: id, name: name)
             }
         }
@@ -101,7 +101,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         if dialect == .fongmiSpider {
             return try await spiderCatalog(tid: category, page: page, extend: "{}")
         }
-        try await runOnJSQueue {
+        return try await runOnJSQueue { [self] in
             let call = "catalogPage(\(jsonLiteral(category)), \(page))"
             let object = try callExport(call)
             guard let dict = object as? [String: Any] else {
@@ -123,7 +123,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     public func detail(id: String) async throws -> MediaDetail {
         if dialect == .fongmiSpider { return try await spiderDetail(id: id) }
-        try await runOnJSQueue {
+        return try await runOnJSQueue { [self] in
             let object = try callExport("detail(\(jsonLiteral(id)))")
             guard let dict = object as? [String: Any],
                   let title = dict["title"] as? String else {
@@ -150,7 +150,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
             let (flag, id) = spiderResolveFlagAndID(episodeID)
             return try await spiderPlayer(flag: flag, episodeID: id)
         }
-        try await runOnJSQueue {
+        return try await runOnJSQueue { [self] in
             let object = try callExport("resolveMedia(\(jsonLiteral(episodeID)))")
             guard let dict = object as? [String: Any],
                   let urlString = dict["url"] as? String,
@@ -173,7 +173,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         if dialect == .fongmiSpider {
             return try await spiderSearch(keyword: keyword, page: page)
         }
-        return try await runOnJSQueue {
+        return try await runOnJSQueue { [self] in
             guard let obj = try callExportOptional("search(\(jsonLiteral(keyword)), \(page))"),
                   let dict = obj as? [String: Any] else {
                 throw SandboxError.notImplemented("该模块未实现搜索")
@@ -205,7 +205,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     // MARK: - 求值与导出调用
 
-    private func runOnJSQueue<T>(_ body: @escaping () throws -> T) async throws -> T {
+    func runOnJSQueue<T>(_ body: @escaping () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             jsQueue.async {
                 continuation.resume(with: Result { try body() })
@@ -213,7 +213,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         }
     }
 
-    private func withContext<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+    func withContext<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
         stateLock.lock()
         defer { stateLock.unlock() }
         if destroyed { throw SandboxError.scriptFailure("上下文已销毁") }
@@ -229,6 +229,9 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         guard let runtime else { throw SandboxError.scriptFailure("JS_NewRuntime 失败") }
         rt = runtime
         JS_SetMemoryLimit(runtime, limits.memoryLimit)
+        // 运行时可能在任意线程创建、之后在 jsQueue 上执行：栈顶基准必须随
+        // 执行线程更新（见 evalKeep），否则跨线程栈地址差会被误判为栈溢出。
+        JS_SetMaxStackSize(runtime, 1024 * 1024)
         // 中断钩子：检查超时deadline；opaque = engine 指针
         let opaque = Unmanaged.passUnretained(self).toOpaque()
         JS_SetInterruptHandler(runtime, { _, opaque in
@@ -252,13 +255,14 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     }
 
     /// 同步求值：设置超时 deadline → JS_Eval → 异常转 Swift Error（结果自动释放）
-    private func evalRaw(_ script: String, in ctx: OpaquePointer) throws {
+    func evalRaw(_ script: String, in ctx: OpaquePointer) throws {
         let result = try evalKeep(script, in: ctx)
         JS_FreeValue(ctx, result)
     }
 
     /// 同步求值（调用方持有返回 JSValue，负责释放）
-    private func evalKeep(_ script: String, in ctx: OpaquePointer) throws -> JSValue {
+    func evalKeep(_ script: String, in ctx: OpaquePointer) throws -> JSValue {
+        if let rt { JS_UpdateStackTop(rt) }
         deadlineNanos = DispatchTime.now().uptimeNanoseconds
             &+ UInt64(limits.executionTimeout * 1_000_000_000)
         let result = script.withCString { cstr -> JSValue in
@@ -285,7 +289,9 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     /// 调用 `__exports.<call>` 并 JSON 序列化为 Swift 对象
     private func callExport(_ call: String) throws -> Any {
-        let script = "JSON.stringify(__exports.\(call))"
+        // 导出缺失应归类为 invalidExport，而不是 JS TypeError
+        let name = call.prefix(while: { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "$" })
+        let script = "typeof __exports.\(name) === 'function' ? JSON.stringify(__exports.\(call)) : undefined"
         let result = try withContext { ctx in
             try evalKeep(script, in: ctx)
         }
@@ -303,7 +309,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     }
 
     /// 字符串 → JS 字符串字面量（带引号转义）
-    private func jsonLiteral(_ text: String) -> String {
+    func jsonLiteral(_ text: String) -> String {
         let escaped = text
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -316,7 +322,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     // MARK: - host.* 对象（C 回调 → 经 ctx opaque 取回 engine）
 
-    private func installHostObject(in ctx: OpaquePointer) {
+    func installHostObject(in ctx: OpaquePointer) {
         let global = JS_GetGlobalObject(ctx)
         defer { JS_FreeValue(ctx, global) }
 
@@ -328,41 +334,41 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         }
 
         register("log", 1) { ctx, _, argc, argv in
-            guard let engine = Self.engine(ctx), argc > 0, let argv else { return Self.throwString(ctx, "host.log 参数错误") }
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 0, let argv else { return QuickJSEngine.throwString(ctx, "host.log 参数错误") }
             engine.hostLog(ctx, argv[0])
-            return JS_UNDEFINED
+            return meri_js_undefined()
         }
         // get(url[, headers])：可选请求头（drpy req(url, {headers}) 依赖）
         register("get", 2) { ctx, _, argc, argv in
-            guard let engine = Self.engine(ctx), argc > 0, let argv else { return Self.throwString(ctx, "host.get 参数错误") }
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 0, let argv else { return QuickJSEngine.throwString(ctx, "host.get 参数错误") }
             return engine.hostFetch(ctx, url: argv[0], body: nil, headers: argc > 1 ? argv[1] : nil)
         }
         register("post", 2) { ctx, _, argc, argv in
-            guard let engine = Self.engine(ctx), argc > 1, let argv else { return Self.throwString(ctx, "host.post 参数错误") }
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 1, let argv else { return QuickJSEngine.throwString(ctx, "host.post 参数错误") }
             return engine.hostFetch(ctx, url: argv[0], body: argv[1], headers: argc > 2 ? argv[2] : nil)
         }
         register("getJson", 1) { ctx, _, argc, argv in
-            guard let engine = Self.engine(ctx), argc > 0, let argv else { return Self.throwString(ctx, "host.getJson 参数错误") }
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 0, let argv else { return QuickJSEngine.throwString(ctx, "host.getJson 参数错误") }
             return engine.hostGetJSON(ctx, url: argv[0])
         }
         register("getLocalStorage", 1) { ctx, _, argc, argv in
-            guard let engine = Self.engine(ctx), argc > 0, let argv else { return Self.throwString(ctx, "参数错误") }
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 0, let argv else { return QuickJSEngine.throwString(ctx, "参数错误") }
             return engine.hostStorageGet(ctx, argv[0])
         }
         register("setLocalStorage", 2) { ctx, _, argc, argv in
-            guard let engine = Self.engine(ctx), argc > 1, let argv else { return Self.throwString(ctx, "参数错误") }
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 1, let argv else { return QuickJSEngine.throwString(ctx, "参数错误") }
             return engine.hostStorageSet(ctx, argv[0], argv[1])
         }
         register("base64Encode", 1) { ctx, _, argc, argv in
-            guard let engine = Self.engine(ctx), argc > 0, let argv else { return Self.throwString(ctx, "参数错误") }
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 0, let argv else { return QuickJSEngine.throwString(ctx, "参数错误") }
             return engine.hostBase64Encode(ctx, argv[0])
         }
         register("base64Decode", 1) { ctx, _, argc, argv in
-            guard let engine = Self.engine(ctx), argc > 0, let argv else { return Self.throwString(ctx, "参数错误") }
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 0, let argv else { return QuickJSEngine.throwString(ctx, "参数错误") }
             return engine.hostBase64Decode(ctx, argv[0])
         }
         register("sha256", 1) { ctx, _, argc, argv in
-            guard let engine = Self.engine(ctx), argc > 0, let argv else { return Self.throwString(ctx, "参数错误") }
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 0, let argv else { return QuickJSEngine.throwString(ctx, "参数错误") }
             return engine.hostSHA256(ctx, argv[0])
         }
 
@@ -375,7 +381,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     }
 
     static func throwString(_ ctx: OpaquePointer?, _ message: String) -> JSValue {
-        guard let ctx else { return JS_EXCEPTION }
+        guard let ctx else { return meri_js_exception() }
         return message.withCString { cstr in
             JS_Throw(ctx, JS_NewString(ctx, cstr))
         }
@@ -402,12 +408,12 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     private func hostFetch(_ ctx: OpaquePointer, url: JSValue, body: JSValue?, headers: JSValue?) -> JSValue {
         guard let urlString = cString(url, in: ctx),
               let requestURL = URL(string: urlString) else {
-            return Self.throwString(ctx, "host.get: URL 非法")
+            return QuickJSEngine.throwString(ctx, "host.get: URL 非法")
         }
         stateLock.lock()
         let bridge = self.bridge
         stateLock.unlock()
-        guard let bridge else { return Self.throwString(ctx, "host.get: 桥接未安装") }
+        guard let bridge else { return QuickJSEngine.throwString(ctx, "host.get: 桥接未安装") }
 
         var bodyData: Data?
         let requestMethod = body == nil ? "GET" : "POST"
@@ -419,7 +425,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         var headerMap: [String: String] = [:]
         if let headers, JS_IsObject(headers) {
             // 用 JS_JSONStringify 转出对象再解析，避免手写属性遍历
-            let stringified = JS_JSONStringify(ctx, headers, JS_UNDEFINED, JS_UNDEFINED)
+            let stringified = JS_JSONStringify(ctx, headers, meri_js_undefined(), meri_js_undefined())
             if let json = cString(stringified, in: ctx) {
                 if let dict = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: String] {
                     headerMap = dict
@@ -433,7 +439,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         let semaphore = DispatchSemaphore(value: 0)
         Task.detached {
             do {
-                let (data, _) = try await bridge.fetch(
+                let data = try await bridge.fetch(
                     url: requestURL,
                     method: requestMethod,
                     headers: headerMap,
@@ -448,13 +454,13 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         // 同步等待（JS 线程可阻塞；白名单拦截会立即抛错返回）
         let waitResult = semaphore.wait(timeout: .now() + 30)
         if waitResult == .timedOut {
-            return Self.throwString(ctx, "host.get: 请求超时（30s）")
+            return QuickJSEngine.throwString(ctx, "host.get: 请求超时（30s）")
         }
         if let fetchError {
-            return Self.throwString(ctx, "host.get: \(fetchError.localizedDescription)")
+            return QuickJSEngine.throwString(ctx, "host.get: \(fetchError.localizedDescription)")
         }
         guard let data = resultData, let text = String(data: data, encoding: .utf8) else {
-            return Self.throwString(ctx, "host.get: 响应非 UTF-8 文本")
+            return QuickJSEngine.throwString(ctx, "host.get: 响应非 UTF-8 文本")
         }
         return text.withCString { cstr in
             JS_NewString(ctx, cstr)
@@ -465,52 +471,52 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         let text = hostFetch(ctx, url: url, body: nil, headers: nil)
         if JS_IsException(text) { return text }
         guard let json = cString(text, in: ctx) else {
-            return Self.throwString(ctx, "host.getJson: 响应非法")
+            return QuickJSEngine.throwString(ctx, "host.getJson: 响应非法")
         }
         JS_FreeValue(ctx, text)
         return json.withCString { cstr in
-            let parsed = JS_ParseJSON(ctx, cstr, Int32(strlen(cstr)), "<host.getJson>")
+            let parsed = JS_ParseJSON(ctx, cstr, Int(strlen(cstr)), "<host.getJson>")
             return parsed
         }
     }
 
     private func hostStorageGet(_ ctx: OpaquePointer, _ key: JSValue) -> JSValue {
-        guard let keyText = cString(key, in: ctx) else { return JS_UNDEFINED }
+        guard let keyText = cString(key, in: ctx) else { return meri_js_undefined() }
         stateLock.lock()
         let bridge = self.bridge
         stateLock.unlock()
-        guard let bridge, let value = bridge.localStorageGet(key: keyText) else { return JS_UNDEFINED }
+        guard let bridge, let value = bridge.localStorageGet(key: keyText) else { return meri_js_undefined() }
         return value.withCString { cstr in JS_NewString(ctx, cstr) }
     }
 
     private func hostStorageSet(_ ctx: OpaquePointer, _ key: JSValue, _ value: JSValue) -> JSValue {
         guard let keyText = cString(key, in: ctx),
               let valueText = cString(value, in: ctx) else {
-            return Self.throwString(ctx, "host.setLocalStorage 参数错误")
+            return QuickJSEngine.throwString(ctx, "host.setLocalStorage 参数错误")
         }
         stateLock.lock()
         let bridge = self.bridge
         stateLock.unlock()
         bridge?.localStorageSet(key: keyText, value: valueText)
-        return JS_UNDEFINED
+        return meri_js_undefined()
     }
 
     private func hostBase64Encode(_ ctx: OpaquePointer, _ value: JSValue) -> JSValue {
-        guard let text = cString(value, in: ctx) else { return Self.throwString(ctx, "base64Encode 参数错误") }
+        guard let text = cString(value, in: ctx) else { return QuickJSEngine.throwString(ctx, "base64Encode 参数错误") }
         let encoded = Data(text.utf8).base64EncodedString()
         return encoded.withCString { cstr in JS_NewString(ctx, cstr) }
     }
 
     private func hostBase64Decode(_ ctx: OpaquePointer, _ value: JSValue) -> JSValue {
-        guard let text = cString(value, in: ctx) else { return Self.throwString(ctx, "base64Decode 参数错误") }
+        guard let text = cString(value, in: ctx) else { return QuickJSEngine.throwString(ctx, "base64Decode 参数错误") }
         guard let data = Data(base64Encoded: text), let decoded = String(data: data, encoding: .utf8) else {
-            return Self.throwString(ctx, "base64Decode: 非法 Base64")
+            return QuickJSEngine.throwString(ctx, "base64Decode: 非法 Base64")
         }
         return decoded.withCString { cstr in JS_NewString(ctx, cstr) }
     }
 
     private func hostSHA256(_ ctx: OpaquePointer, _ value: JSValue) -> JSValue {
-        guard let text = cString(value, in: ctx) else { return Self.throwString(ctx, "sha256 参数错误") }
+        guard let text = cString(value, in: ctx) else { return QuickJSEngine.throwString(ctx, "sha256 参数错误") }
         let hex = SHA256.hex(Data(text.utf8))
         return hex.withCString { cstr in JS_NewString(ctx, cstr) }
     }

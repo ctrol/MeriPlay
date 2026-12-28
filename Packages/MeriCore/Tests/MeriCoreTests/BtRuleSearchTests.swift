@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 @testable import MeriCore
 
 /// M3-2 BT 磁力搜索：MiniHTML 选择器 / BtRuleParser v1 规则 / 网络桩搜索。

@@ -283,9 +283,9 @@ struct SearchView: View {
                 let lines = await withTaskGroup(of: [String].self) { group in
                     for (name, engine) in batch {
                         group.addTask {
-                            guard let items = try? await withTimeout(8) {
+                            guard let items = try? await withTimeout(8, {
                                 try await engine.search(keyword: keyword, page: 1)
-                            } else { return [] }
+                            }) else { return [] }
                             return items.prefix(10).map { "[\(name)] \($0.title)\($0.remark.map { "（\($0)）" } ?? "")" }
                         }
                     }

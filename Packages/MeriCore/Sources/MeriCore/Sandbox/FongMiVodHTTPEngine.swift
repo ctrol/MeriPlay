@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// FongMi type 0/1/4 静态 Vod-HTTP 站点引擎（S-03）。
 ///
@@ -28,11 +31,14 @@ public final class FongMiVodHTTPEngine: JSModuleEngine, VodSearchEngine, @unchec
     /// api 可能自带 query（如 `.../at/json/?ac=list`），追加参数时正确接续。
     func buildURL(_ params: [String: String]) throws -> URL {
         let base = apiBase.hasSuffix("/") ? String(apiBase.dropLast()) : apiBase
-        let query = params.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "&")
         guard var components = URLComponents(string: base) else {
             throw SandboxError.scriptFailure("站点 api 非法：\(apiBase)")
         }
-        components.percentEncodedQuery = components.percentEncodedQuery.map { $0 + "&" + query } ?? query
+        // api 自带参数（如 token）与本次参数合并后统一排序，保证 URL 确定性
+        let existing = (components.percentEncodedQuery ?? "")
+            .split(separator: "&").map(String.init).filter { !$0.isEmpty }
+        let merged = (existing + params.map { "\($0.key)=\($0.value)" }).sorted()
+        components.percentEncodedQuery = merged.joined(separator: "&")
         guard let url = components.url else {
             throw SandboxError.scriptFailure("站点 api 无法构造请求：\(apiBase)")
         }

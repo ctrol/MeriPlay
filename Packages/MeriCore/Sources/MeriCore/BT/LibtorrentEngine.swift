@@ -9,7 +9,7 @@ public final class LibtorrentEngine: TorrentEngine, @unchecked Sendable {
 
     public let streamServer: LocalStreamService
     private let lock = NSLock()
-    private var session: UnsafeMutablePointer<mt_session>?
+    private var session: OpaquePointer?
     private var taskIDToIndex: [String: Int32] = [:]
     private var indexToTaskID: [Int32: String] = [:]
     private let savePath: URL
@@ -94,12 +94,12 @@ public final class LibtorrentEngine: TorrentEngine, @unchecked Sendable {
         // out = nil 时 C 门面返回文件总数（count-only 查询）
         let total = mt_poll_files(session, index, nil, 1)
         guard total > 0 else { return }   // 元数据未就绪
-        var entries = [mt_file_entry](repeating: mt_file_entry(), count: total)
+        var entries = [mt_file_entry](repeating: mt_file_entry(), count: Int(total))
         entries.withUnsafeMutableBufferPointer { buffer in
             _ = mt_poll_files(session, index, buffer.baseAddress, total)
         }
         for entry in entries {
-            let priority = fileIDs.contains(Int(entry.file_index)) ? 4 : 0
+            let priority: Int32 = fileIDs.contains(Int(entry.file_index)) ? 4 : 0
             mt_set_file_priority(session, index, entry.file_index, priority)
         }
     }
@@ -200,7 +200,7 @@ public final class LibtorrentEngine: TorrentEngine, @unchecked Sendable {
     private func fetchFiles(index: Int32) -> [TorrentFile] {
         let total = mt_poll_files(session, index, nil, 1)   // count-only
         guard total > 0 else { return [] }
-        var entries = [mt_file_entry](repeating: mt_file_entry(), count: total)
+        var entries = [mt_file_entry](repeating: mt_file_entry(), count: Int(total))
         entries.withUnsafeMutableBufferPointer { buffer in
             _ = mt_poll_files(session, index, buffer.baseAddress, total)
         }

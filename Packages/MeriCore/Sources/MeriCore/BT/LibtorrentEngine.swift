@@ -214,7 +214,7 @@ public final class LibtorrentEngine: TorrentEngine, @unchecked Sendable {
         let errorText = cstr(entry.error)
         let hasMetadata = entry.has_metadata != 0
 
-        let state: TorrentTask.TaskState
+        let state: TaskState
         if entry.is_paused != 0 {
             state = .paused
         } else if !errorText.isEmpty {

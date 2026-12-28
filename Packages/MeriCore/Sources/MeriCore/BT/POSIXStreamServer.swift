@@ -281,7 +281,7 @@ public final class POSIXStreamServer: LocalStreamService, @unchecked Sendable {
         guard tokens.count >= 2 else { return nil }
         let path = String(tokens[1])
         let range = lines.first(where: { $0.lowercased().hasPrefix("range:") })?
-            .dropFirst("range:".count).trimmingCharacters(in: .whitespaces)
+            .dropFirst("range:".count).trimmingCharacters(in: CharacterSet.whitespaces)
         return RawRequest(path: path, range: range.map(String.init))
     }
 

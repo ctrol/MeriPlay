@@ -316,3 +316,5 @@ var fetch = req;
 function log(s) { try { host.log(s === undefined || s === null ? '' : String(s)); } catch (e) {} }
 // ==== Compat Layer 结束 ====
 """#
+
+}

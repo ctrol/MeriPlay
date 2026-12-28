@@ -110,7 +110,7 @@ public struct ParseChainEngine: Sendable {
 
     /// 兼容三种主流 JX 返回：`{url}` / `{url_enc}`（Base64）/ `{data:{url}}`。
     func jsonResolve(parse: FongMiParse, pageURL: String, pageHeaders: [String: String]) async throws -> MediaSource {
-        guard let url = URL(string: jxRequestURL(parse.url, pageURL: pageURL)) else {
+        guard let url = URL(string: Self.jxRequestURL(parse.url, pageURL: pageURL)) else {
             throw ParseChainError.invalidPageURL(parse.url)
         }
         let whitelist = HostsWhitelist(hosts: ([url.host].compactMap { $0 } + extraHosts))
@@ -127,7 +127,7 @@ public struct ParseChainEngine: Sendable {
             ?? (FongMiMapper.string(dict["url_enc"]).flatMap { Self.base64Decoded($0) })
             ?? ((dict["data"] as? [String: Any]).flatMap { FongMiMapper.string($0["url"]) })
         // 空串 / 同页跳过
-        guard let resolved = urlString?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let resolved = urlString?.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines),
               resolved.lowercased().hasPrefix("http"),
               resolved != pageURL else {
             throw ParseChainError.allFailed(["\(parse.name) 未返回有效直链"])
@@ -192,7 +192,7 @@ public struct ParseChainEngine: Sendable {
     public static func sniffPatterns(ext: [String: String]?) -> [String] {
         var patterns = defaultSniffPatterns
         if let extra = ext?["sniff"] {
-            patterns += extra.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+            patterns += extra.components(separatedBy: ";").map { $0.trimmingCharacters(in: CharacterSet.whitespaces) }
         }
         return patterns
     }

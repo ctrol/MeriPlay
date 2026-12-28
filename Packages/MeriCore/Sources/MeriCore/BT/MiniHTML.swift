@@ -122,7 +122,7 @@ public enum MiniHTML {
                 var value = ""
                 if am.range(at: 2).location != NSNotFound,
                    let valueRange = Range(am.range(at: 2), in: attrChunk) {
-                    value = attrChunk[valueRange]
+                    value = String(attrChunk[valueRange])
                     if value.hasPrefix("\"") || value.hasPrefix("'") {
                         value = String(value.dropFirst().dropLast())
                     }
@@ -189,7 +189,7 @@ public enum MiniHTML {
 
     /// 选择器链：`body&&.list&&.item`；返回按首段匹配后逐段下钻的全部节点。
     public static func select(_ root: Node, _ chain: String) -> [Node] {
-        let segments = chain.split(separator: "&&").map { $0.trimmingCharacters(in: .whitespaces) }
+        let segments = chain.components(separatedBy: "&&").map { $0.trimmingCharacters(in: CharacterSet.whitespaces) }
         guard !segments.isEmpty, !segments[0].isEmpty else { return [] }
         var current: [Node] = root.tag == "root"
             ? descendants(root).filter { matchesUnit($0, segments[0]) }
@@ -215,7 +215,7 @@ public enum MiniHTML {
         while let open = remainder.firstIndex(of: "["),
               let close = remainder[open...].firstIndex(of: "]") {
             let inner = String(remainder[remainder.index(after: open)..<close])
-            let parts = inner.split(separator: "=", maxSplits: 1)
+            let parts = inner.components(separatedBy: "=")  // v1：无 maxSplits（[attr=v] 值不含 =）
                 .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
             attrPredicates.append((parts[0].lowercased(), parts.count > 1 ? parts[1] : nil))
             remainder.removeSubrange(open...close)

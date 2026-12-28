@@ -106,11 +106,19 @@ public final class StubTorrentEngine: TorrentEngine, @unchecked Sendable {
 public enum TorrentError: Error, LocalizedError {
     case taskNotFound(String)
     case unauthorizedContent
+    case sessionInitFailed(String)
+    case duplicateTask(String)
+    case addFailed(String)
+    case fileNotFound(Int)
 
     public var errorDescription: String? {
         switch self {
         case .taskNotFound(let id): return "BT 任务不存在：\(id.prefix(12))…"
         case .unauthorizedContent: return "请确认内容为合法授权后再开始传输"
+        case .sessionInitFailed(let msg): return "BT 会话初始化失败：\(msg)"
+        case .duplicateTask(let id): return "任务已在列：\(id.prefix(12))…"
+        case .addFailed(let msg): return "任务添加失败：\(msg)"
+        case .fileNotFound(let id): return "文件不存在（fileID \(id)）"
         }
     }
 }

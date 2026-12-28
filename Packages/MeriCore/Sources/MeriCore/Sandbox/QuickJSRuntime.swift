@@ -22,7 +22,7 @@ public final class QuickJSContextPool: @unchecked Sendable {
     public let maxContexts = 6
 
     private let lock = NSLock()
-    private var contexts: [String: QuickJSRuntime] = []
+    private var contexts: [String: QuickJSRuntime] = [:]
     private var order: [String] = []   // FIFO
 
     public init() {}

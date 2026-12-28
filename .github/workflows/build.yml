@@ -20,7 +20,7 @@ permissions:
 jobs:
   build:
     name: MeriCore 测试 + 未签名 IPA
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 120
     env:
       BUILD_IPA: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}

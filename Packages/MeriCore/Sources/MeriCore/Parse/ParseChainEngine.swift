@@ -38,7 +38,8 @@ public struct ParseChainEngine: Sendable {
 
     /// 嗅探计划（Codable 便于跨层传递与测试）：App 层 `SniffWebView` 加载
     /// `loadURL`，注入 JS 捕获命中 `patterns` 的媒体地址后回传。
-    public struct SniffPlan: Codable, Hashable, Sendable {
+    public struct SniffPlan: Codable, Hashable, Sendable, Identifiable {
+        public var id: URL { loadURL }
         public var loadURL: URL
         public var patterns: [String]
         public var parseName: String

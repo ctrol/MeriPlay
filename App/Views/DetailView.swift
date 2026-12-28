@@ -187,7 +187,7 @@ struct DetailView: View {
             if lineNames.count > 1 {
                 Section("线路") {
                     Picker("", selection: $selectedLine) {
-                        ForEach(lineNames, id: \.self) { Text($0).tag($0) }
+                        ForEach(lineNames, id: \.self) { Text($0).tag($0 as String?) }
                     }
                     .pickerStyle(.segmented)
                 }

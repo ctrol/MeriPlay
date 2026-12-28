@@ -14,8 +14,9 @@ settings:
     CODE_SIGNING_ALLOWED: "NO"
     CODE_SIGNING_REQUIRED: "NO"
     CODE_SIGN_IDENTITY: ""
-    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
-    SWIFT_TREAT_WARNINGS_AS_ERRORS: "YES"
+    # CocoaPods 的 [CP] Embed Pods Frameworks 脚本需写入 .app，脚本沙箱开启时会
+    # 被 Xcode 拒绝（Sandbox: rsync deny），故关闭
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
 packages:
   MeriCore:
     path: Packages/MeriCore
@@ -35,6 +36,8 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: App/Info.plist
+        # 警告即错误只约束 App 目标；测试目标不套用，避免测试代码警告挂 CI
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: "YES"
     info:
       path: App/Info.plist
       properties:

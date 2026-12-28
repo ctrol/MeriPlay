@@ -2,11 +2,6 @@ import SwiftUI
 import WebKit
 import MeriCore
 
-// SniffPlan 供 sheet(item:) 使用
-extension ParseChainEngine.SniffPlan: Identifiable {
-    public var id: URL { loadURL }
-}
-
 /// 嗅探解析流程（M3-1，P-09 type 0/2）：
 /// WKWebView 加载 `parse.url + 播放页地址`，注入 JS 钩子（XHR/fetch/媒体元素）+
 /// 导航回调捕获命中特征（.m3u8/.mp4/…）的媒体地址；命中即回调起播。

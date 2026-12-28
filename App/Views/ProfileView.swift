@@ -94,10 +94,12 @@ struct SourceCenterPage: View {
         .environmentObject(model)
         .navigationTitle("站源与模块")
         .sheet(item: $importTarget) { kind in
-            switch kind {
-            case .fongmi: ImportFongMiView()
-            case .guoapp: ImportGuoAppView()
-            case .bt: ImportBTView()
+            Group {
+                switch kind {
+                case .fongmi: ImportFongMiView()
+                case .guoapp: ImportGuoAppView()
+                case .bt: ImportBTView()
+                }
             }
             .environmentObject(model)
         }

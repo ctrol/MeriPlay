@@ -69,7 +69,8 @@ struct LibraryView: View {
         refreshTaskList()
         guard refreshTimer == nil else { return }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
-            refreshTaskList()
+            // Timer 在主 runloop 触发，assumeIsolated 满足 MainActor 隔离检查
+            MainActor.assumeIsolated { refreshTaskList() }
         }
     }
 

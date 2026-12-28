@@ -224,7 +224,7 @@ extension QuickJSEngine {
 }
 
 /// 统一模块引擎的搜索能力（GuoApp 模块与 FongMi 蜘蛛 / 云桥站点）。
-public protocol VodSearchEngine: JSModuleEngine {
+public protocol VodSearchEngine: JSModuleEngine, Sendable {
     func search(keyword: String, page: Int) async throws -> [MediaItem]
 }
 

@@ -23,7 +23,7 @@ final class POSIXStreamServerTests: XCTestCase {
         func register(taskID: String, stall: Bool = false) -> URL {
             server.registerStream(
                 taskID: taskID, fileID: 0, totalSize: Int64(data.count),
-                readyRun: { [data, size] offset, want in
+                readyRun: { [size] offset, want in
                     if stall && offset > Int64(size) / 2 { return 0 }   // 后半永远未就绪
                     return want
                 },
@@ -131,7 +131,7 @@ final class POSIXStreamServerTests: XCTestCase {
     }
 
     private func httpRequest(url: URL, range: String?, timeout: Int32 = 5) throws -> RawResponse {
-        guard let host = url.host, let port = url.port else {
+        guard url.host != nil, let port = url.port else {
             throw URLError(.badURL)
         }
         #if canImport(Glibc)

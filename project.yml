@@ -8,6 +8,8 @@ deploymentTarget:
 settings:
   base:
     SWIFT_VERSION: "5.0"
+    # 显式固定部署目标，避免模拟器构建被 SDK 版本（18.5）抬升而破坏 iOS 15.5+ 侧载承诺
+    IPHONEOS_DEPLOYMENT_TARGET: "15.5"
     ENABLE_HARDENED_RUNTIME: NO
     ONLY_ACTIVE_ARCH: "YES"
     ARCHS: arm64

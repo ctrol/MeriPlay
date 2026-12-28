@@ -41,15 +41,21 @@ public final class StubTorrentEngine: TorrentEngine, @unchecked Sendable {
 
     public init() {}
 
+    /// 同步临界区包装：避免 async 上下文中直接调用 NSLock.lock/unlock
+    ///（Swift 6 并发检查中已不可用，且临界区内无 await，不会阻塞协作线程池）
+    private func withStateLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+
     public func add(magnet: MagnetParser.Magnet, name: String?) async throws -> TorrentTask {
         let task = TorrentTask(
             infoHash: magnet.infoHash,
             name: name ?? magnet.displayName ?? "磁力任务 \(magnet.infoHash.prefix(8))",
             state: .checking
         )
-        lock.lock()
-        tasks[task.id] = task
-        lock.unlock()
+        withStateLock { tasks[task.id] = task }
         return task
     }
 
@@ -69,15 +75,11 @@ public final class StubTorrentEngine: TorrentEngine, @unchecked Sendable {
     public func resume(taskID: String) throws { mutate(taskID) { if $0.state == .paused { $0.state = .downloading } } }
 
     public func remove(taskID: String) throws {
-        lock.lock()
-        tasks.removeValue(forKey: taskID)
-        lock.unlock()
+        withStateLock { tasks.removeValue(forKey: taskID) }
     }
 
     public func snapshot(taskID: String) async -> TorrentTask? {
-        lock.lock()
-        defer { lock.unlock() }
-        return tasks[taskID]
+        withStateLock { tasks[taskID] }
     }
 
     public func streamURL(taskID: String, fileID: Int) async throws -> URL {
@@ -88,17 +90,15 @@ public final class StubTorrentEngine: TorrentEngine, @unchecked Sendable {
     }
 
     public func allTasks() -> [TorrentTask] {
-        lock.lock()
-        defer { lock.unlock() }
-        return tasks.values.sorted { $0.addedAt > $1.addedAt }
+        withStateLock { tasks.values.sorted { $0.addedAt > $1.addedAt } }
     }
 
     func mutate(_ taskID: String, _ change: (inout TorrentTask) -> Void) {
-        lock.lock()
-        defer { lock.unlock() }
-        if var task = tasks[taskID] {
-            change(&task)
-            tasks[taskID] = task
+        withStateLock {
+            if var task = tasks[taskID] {
+                change(&task)
+                tasks[taskID] = task
+            }
         }
     }
 }

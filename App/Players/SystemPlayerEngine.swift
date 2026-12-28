@@ -7,7 +7,11 @@ import MeriCore
 /// - HLS/MP4/MOV 原生最优，支持 PiP（P-05）与后台音频
 /// - `timeControlStatus` + `AVPlayerItem.status` 双观察映射统一状态
 /// - 起播/解码失败 → `failed`，由 PlayerScreen 触发自动降级到 VLCKit
-final class SystemPlayerEngine: NSObject, MeriPlayerEngine {
+/// 线程约束：全部可变状态仅在 MainActor（SwiftUI 调用方 / KVO 回主线程 /
+/// 周期时间观察者 queue: .main）访问；AVPlayer 与 AVPlayerLayer 自身即 @unchecked Sendable。
+/// 声明 @unchecked Sendable 以满足 Task / DispatchQueue 的 @Sendable 闭包要求，
+/// 并避免 warnings-as-errors 在 Swift 6 并发检查下升级为编译错误。
+final class SystemPlayerEngine: NSObject, MeriPlayerEngine, @unchecked Sendable {
 
     let kind: PlayerEngineKind = .avplayer
 
@@ -31,6 +35,14 @@ final class SystemPlayerEngine: NSObject, MeriPlayerEngine {
     }
 
     func attach(canvas: UIView) {
+        // 画布重建/重复 attach 时复用或迁移 layer，避免叠加多个渲染层
+        if let existing = playerLayer {
+            if existing.superlayer === canvas.layer {
+                existing.frame = canvas.bounds
+                return
+            }
+            existing.removeFromSuperlayer()
+        }
         let layer = AVPlayerLayer()
         layer.player = player
         layer.videoGravity = .resizeAspect
@@ -133,6 +145,7 @@ final class SystemPlayerEngine: NSObject, MeriPlayerEngine {
                     let reason = item.error?.localizedDescription ?? "AVPlayer 无法播放该媒体"
                     self.onState?(.failed(reason: reason))
                 case .readyToPlay:
+                    self.applyPendingResume()
                     self.onState?(.buffering)
                 default: break
                 }
@@ -148,6 +161,13 @@ final class SystemPlayerEngine: NSObject, MeriPlayerEngine {
             }
         }
         itemObservers.append(keepUp)
+    }
+
+    /// 引擎切换进度继承：item 就绪后一次性 seek 到续播位置（与 VLC 引擎行为对齐）
+    private func applyPendingResume() {
+        guard let resume = pendingResume, resume > 0 else { return }
+        pendingResume = nil
+        seek(to: resume)
     }
 
     /// 异步取时长（远程 HLS 资产不可同步读）

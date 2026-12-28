@@ -156,8 +156,8 @@ final class ParseChainTests: XCTestCase {
             id: "fongmi.p", name: "P", version: "1", origin: .fongmi, kind: .vod,
             hosts: ["site.example.local"], engine: .nativeDeclared,
             sites: [], parses: [parse("A", type: 1, url: "https://jx.example.local/?url=")])
-        let chain = try ModuleEngineFactory(network: makeClient(), modulesRoot: URL(fileURLWithPath: "/tmp"),
-                                            bridgeRoot: URL(fileURLWithPath: "/tmp")).parseChain(for: withParses)
+        let chain = ModuleEngineFactory(network: makeClient(), modulesRoot: URL(fileURLWithPath: "/tmp"),
+                                        bridgeRoot: URL(fileURLWithPath: "/tmp")).parseChain(for: withParses)
         XCTAssertNotNil(chain)
 
         let withoutParses = SourceModule(

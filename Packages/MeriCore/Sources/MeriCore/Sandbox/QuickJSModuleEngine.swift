@@ -434,8 +434,25 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
             JS_FreeValue(ctx, stringified)
         }
 
-        var resultData: Data?
-        var fetchError: Error?
+        // 结果经线程安全容器传递：超时返回后后台任务仍可能完成，避免捕获
+        // 栈上可变局部变量造成数据竞争或 Swift 6 并发检查报错。
+        final class FetchResultBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var data: Data?
+            private var error: Error?
+            func set(data: Data?, error: Error?) {
+                lock.lock()
+                self.data = data
+                self.error = error
+                lock.unlock()
+            }
+            func get() -> (Data?, Error?) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (data, error)
+            }
+        }
+        let box = FetchResultBox()
         let semaphore = DispatchSemaphore(value: 0)
         Task.detached {
             do {
@@ -445,9 +462,9 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
                     headers: headerMap,
                     body: bodyData
                 )
-                resultData = data
+                box.set(data: data, error: nil)
             } catch {
-                fetchError = error
+                box.set(data: nil, error: error)
             }
             semaphore.signal()
         }
@@ -456,6 +473,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         if waitResult == .timedOut {
             return QuickJSEngine.throwString(ctx, "host.get: 请求超时（30s）")
         }
+        let (resultData, fetchError) = box.get()
         if let fetchError {
             return QuickJSEngine.throwString(ctx, "host.get: \(fetchError.localizedDescription)")
         }

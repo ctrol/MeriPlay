@@ -5,6 +5,7 @@ altstore.json 的 appPermissions 必须与 IPA 内 entitlements / Info.plist 权
 一致（AltStore 会比对，不一致拒绝安装），因此由脚本从 IPA 自动抽取而非手写。
 """
 import argparse
+import hashlib
 import json
 import os
 import plistlib
@@ -52,7 +53,11 @@ def main() -> None:
     permissions = extract_permissions(info)
 
     ipa_size = os.path.getsize(args.ipa)
-    sha256 = os.popen(f'shasum -a 256 "{args.ipa}"').read().split()[0]
+    digest = hashlib.sha256()
+    with open(args.ipa, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    sha256 = digest.hexdigest()
     ipa_name = os.path.basename(args.ipa)
     download_url = f"{args.base_url.rstrip('/')}/{ipa_name}"
 

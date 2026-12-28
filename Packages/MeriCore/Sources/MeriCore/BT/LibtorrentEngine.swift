@@ -30,6 +30,14 @@ public final class LibtorrentEngine: TorrentEngine, @unchecked Sendable {
         self.session = session
     }
 
+    /// 同步临界区包装：避免 async 上下文中直接调用 NSLock.lock/unlock
+    ///（Swift 6 并发检查中已不可用；临界区仅含字典维护与轻量 C 调用，无 await）
+    private func withStateLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+
     deinit {
         if let session {
             mt_session_destroy(session)
@@ -40,21 +48,20 @@ public final class LibtorrentEngine: TorrentEngine, @unchecked Sendable {
 
     public func add(magnet: MagnetParser.Magnet, name: String?) async throws -> TorrentTask {
         let taskID = "bt::\(magnet.infoHash)"
-        lock.lock()
-        if taskIDToIndex[taskID] != nil {
-            lock.unlock()
-            throw TorrentError.duplicateTask(taskID)
+        _ = try withStateLock { () -> Int32 in
+            if taskIDToIndex[taskID] != nil {
+                throw TorrentError.duplicateTask(taskID)
+            }
+            let uri = buildMagnetURI(magnet)
+            var err = [CChar](repeating: 0, count: 512)
+            let idx = uri.withCString { mt_add_magnet(session, $0, &err, 512) }
+            guard idx >= 0 else {
+                throw TorrentError.addFailed(String(cString: err))
+            }
+            taskIDToIndex[taskID] = idx
+            indexToTaskID[idx] = taskID
+            return idx
         }
-        let uri = buildMagnetURI(magnet)
-        var err = [CChar](repeating: 0, count: 512)
-        let index = uri.withCString { mt_add_magnet(session, $0, &err, 512) }
-        guard index >= 0 else {
-            lock.unlock()
-            throw TorrentError.addFailed(String(cString: err))
-        }
-        taskIDToIndex[taskID] = index
-        indexToTaskID[index] = taskID
-        lock.unlock()
 
         var task = TorrentTask(infoHash: magnet.infoHash, name: name ?? magnet.displayName ?? taskID)
         task.state = .checking   // 磁力任务先经历元数据阶段（映射为 checking）
@@ -78,54 +85,54 @@ public final class LibtorrentEngine: TorrentEngine, @unchecked Sendable {
         let infoHash = entry.map { cstr($0.info_hash) } ?? ""
         let displayName = entry.map { cstr($0.name) }
         let taskID = infoHash.isEmpty ? "bt::raw-\(index)" : "bt::\(infoHash)"
-        lock.lock()
-        taskIDToIndex[taskID] = index
-        indexToTaskID[index] = taskID
-        lock.unlock()
+        withStateLock {
+            taskIDToIndex[taskID] = index
+            indexToTaskID[index] = taskID
+        }
         return TorrentTask(infoHash: infoHash.isEmpty ? "raw-\(index)" : infoHash,
                            name: name ?? displayName ?? taskID,
                            state: .checking)
     }
 
     public func selectFiles(taskID: String, fileIDs: Set<Int>) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let index = taskIDToIndex[taskID] else { throw TorrentError.taskNotFound(taskID) }
-        // out = nil 时 C 门面返回文件总数（count-only 查询）
-        let total = mt_poll_files(session, index, nil, 1)
-        guard total > 0 else { return }   // 元数据未就绪
-        var entries = [mt_file_entry](repeating: mt_file_entry(), count: Int(total))
-        entries.withUnsafeMutableBufferPointer { buffer in
-            _ = mt_poll_files(session, index, buffer.baseAddress, total)
-        }
-        for entry in entries {
-            let priority: Int32 = fileIDs.contains(Int(entry.file_index)) ? 4 : 0
-            mt_set_file_priority(session, index, entry.file_index, priority)
+        try withStateLock {
+            guard let index = taskIDToIndex[taskID] else { throw TorrentError.taskNotFound(taskID) }
+            // out = nil 时 C 门面返回文件总数（count-only 查询）
+            let total = mt_poll_files(session, index, nil, 1)
+            guard total > 0 else { return }   // 元数据未就绪
+            var entries = [mt_file_entry](repeating: mt_file_entry(), count: Int(total))
+            entries.withUnsafeMutableBufferPointer { buffer in
+                _ = mt_poll_files(session, index, buffer.baseAddress, total)
+            }
+            for entry in entries {
+                let priority: Int32 = fileIDs.contains(Int(entry.file_index)) ? 4 : 0
+                mt_set_file_priority(session, index, entry.file_index, priority)
+            }
         }
     }
 
     public func pause(taskID: String) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let index = taskIDToIndex[taskID] else { throw TorrentError.taskNotFound(taskID) }
-        mt_pause(session, index)
+        try withStateLock {
+            guard let index = taskIDToIndex[taskID] else { throw TorrentError.taskNotFound(taskID) }
+            mt_pause(session, index)
+        }
     }
 
     public func resume(taskID: String) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let index = taskIDToIndex[taskID] else { throw TorrentError.taskNotFound(taskID) }
-        mt_resume(session, index)
+        try withStateLock {
+            guard let index = taskIDToIndex[taskID] else { throw TorrentError.taskNotFound(taskID) }
+            mt_resume(session, index)
+        }
     }
 
     public func remove(taskID: String) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let index = taskIDToIndex[taskID] else { throw TorrentError.taskNotFound(taskID) }
-        mt_remove(session, index, 0)   // 默认保留已下载数据
-        taskIDToIndex.removeValue(forKey: taskID)
-        indexToTaskID.removeValue(forKey: index)
-        streamServer.unregisterStream(taskID: taskID)
+        try withStateLock {
+            guard let index = taskIDToIndex[taskID] else { throw TorrentError.taskNotFound(taskID) }
+            mt_remove(session, index, 0)   // 默认保留已下载数据
+            taskIDToIndex.removeValue(forKey: taskID)
+            indexToTaskID.removeValue(forKey: index)
+            streamServer.unregisterStream(taskID: taskID)
+        }
     }
 
     public func snapshot(taskID: String) async -> TorrentTask? {
@@ -184,9 +191,7 @@ public final class LibtorrentEngine: TorrentEngine, @unchecked Sendable {
     // MARK: - 内部
 
     private func index(for taskID: String) -> Int32? {
-        lock.lock()
-        defer { lock.unlock() }
-        return taskIDToIndex[taskID]
+        withStateLock { taskIDToIndex[taskID] }
     }
 
     private func pollStatus(max: Int = 64) -> [mt_task_status] {

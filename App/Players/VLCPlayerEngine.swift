@@ -7,7 +7,9 @@ import MeriCore
 /// - 覆盖 MKV/AVI/TS/FLV/RTMP/RTSP 等系统引擎不支持的容器与协议
 /// - 硬解失败自动回退软解（VLC 内置）；网络缓存 1.5 s
 /// - LGPL-2.1 合规：经 CocoaPods `use_frameworks!` 以**动态框架**链接（见 Podfile）
-final class VLCPlayerEngine: NSObject, MeriPlayerEngine, VLCMediaPlayerDelegate {
+/// - 线程约束：全部可变状态仅主线程访问（VLC delegate 回调统一切回主线程），
+///   与 SystemPlayerEngine 一致声明 @unchecked Sendable 以兼容 Swift 6 并发检查。
+final class VLCPlayerEngine: NSObject, MeriPlayerEngine, VLCMediaPlayerDelegate, @unchecked Sendable {
 
     let kind: PlayerEngineKind = .vlckit
 

@@ -38,6 +38,9 @@ targets:
         INFOPLIST_FILE: App/Info.plist
         # 警告即错误只约束 App 目标；测试目标不套用，避免测试代码警告挂 CI
         SWIFT_TREAT_WARNINGS_AS_ERRORS: "YES"
+        # 部署目标 iOS 15.5 仍需单参数 onChange(of:perform:)（iOS 17 弃用，
+        # 替代 API 需 iOS 17），弃用警告降级为 warning 不升 error
+        OTHER_SWIFT_FLAGS: "-Wwarning DeprecatedDeclaration"
     info:
       path: App/Info.plist
       properties:

@@ -43,6 +43,7 @@ public final class StubTorrentEngine: TorrentEngine, @unchecked Sendable {
 
     /// 同步临界区包装：避免 async 上下文中直接调用 NSLock.lock/unlock
     ///（Swift 6 并发检查中已不可用，且临界区内无 await，不会阻塞协作线程池）
+    @discardableResult
     private func withStateLock<T>(_ body: () throws -> T) rethrows -> T {
         lock.lock()
         defer { lock.unlock() }

@@ -127,7 +127,10 @@ jobs:
 
       - name: 生成 altstore.json（从 IPA 反向抽取，§3.3.5）
         if: env.BUILD_IPA == 'true'
-        run: python3 scripts/gen-altstore.py \
+        # 必须用块标量：单行 YAML 折叠会把续行反斜杠变成转义空格，
+        # 导致所有 --参数 被 shell 合并成单个以空格开头的参数而解析失败（run #22）
+        run: |
+          python3 scripts/gen-altstore.py \
             --ipa build/ipa/MeriPlay-${{ steps.ver.outputs.version }}-unsigned.ipa \
             --version ${{ steps.ver.outputs.version }} \
             --build ${{ steps.ver.outputs.build }} \

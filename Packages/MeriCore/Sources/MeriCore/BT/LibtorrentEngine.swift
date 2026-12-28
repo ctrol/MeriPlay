@@ -32,6 +32,7 @@ public final class LibtorrentEngine: TorrentEngine, @unchecked Sendable {
 
     /// 同步临界区包装：避免 async 上下文中直接调用 NSLock.lock/unlock
     ///（Swift 6 并发检查中已不可用；临界区仅含字典维护与轻量 C 调用，无 await）
+    @discardableResult
     private func withStateLock<T>(_ body: () throws -> T) rethrows -> T {
         lock.lock()
         defer { lock.unlock() }

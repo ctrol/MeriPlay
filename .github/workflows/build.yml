@@ -19,6 +19,7 @@ jobs:
   core-tests:
     name: MeriCore 单元测试
     runs-on: macos-26
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,7 +29,9 @@ jobs:
         run: swift --version
       - name: MeriCore 离线单元测试
         working-directory: Packages/MeriCore
-        run: swift test
+        # --jobs 2：限制并行编译度，防止 CLibtorrent（168 C++ 文件 + Boost 头）在
+        # 7 GB macOS runner 上内存峰值过高（首轮 run 曾因此 runner 掉线）
+        run: swift test --jobs 2
 
   build-ipa:
     name: 未签名 IPA 构建

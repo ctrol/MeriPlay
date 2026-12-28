@@ -8,8 +8,6 @@ let package = Package(
     products: [
         .library(name: "MeriCore", targets: ["MeriCore"])
     ],
-    // CLibtorrent（libtorrent 2.x + Boost 头闭包）使用 C++17
-    cxxLanguageStandard: .cxx17,
     targets: [
         // QuickJS-NG v0.19.0（MIT）源码级 vendoring，见 Sources/CQuickJS/NOTICE.md。
         // 纯解释器、无 JIT；随 MeriCore 静态编入，沙箱唯一宿主出口为 Swift 注入的 host.*。
@@ -51,5 +49,7 @@ let package = Package(
             dependencies: ["MeriCore"],
             path: "Tests/MeriCoreTests"
         )
-    ]
+    ],
+    // CLibtorrent（libtorrent 2.x + Boost 头闭包）使用 C++17（参数顺序：须位于 targets 之后）
+    cxxLanguageStandard: .cxx17
 )

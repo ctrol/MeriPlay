@@ -217,24 +217,24 @@ final class AppModel: ObservableObject {
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 try await factory.preflight(module: module)
-                await MainActor.run {
-                    guard let self else { return }
-                    self.launchSafety.endModuleTrial(moduleID: module.id)
-                    self.preflightingModuleID = nil
-                    self.safeMode = false
-                    self.safeModeNotice = nil
-                    self.mutateStore { $0.setEnabled(true, moduleID: module.id) }
-                    if let fresh = self.sourceStore.module(id: module.id) {
-                        self.setActive(fresh)
+                await MainActor.run { [weak self] in
+                    guard let strongSelf = self else { return }
+                    strongSelf.launchSafety.endModuleTrial(moduleID: module.id)
+                    strongSelf.preflightingModuleID = nil
+                    strongSelf.safeMode = false
+                    strongSelf.safeModeNotice = nil
+                    strongSelf.mutateStore { $0.setEnabled(true, moduleID: module.id) }
+                    if let fresh = strongSelf.sourceStore.module(id: module.id) {
+                        strongSelf.setActive(fresh)
                     }
-                    self.showToast("\(module.name)：预检通过，已启用")
+                    strongSelf.showToast("\(module.name)：预检通过，已启用")
                 }
             } catch {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.launchSafety.endModuleTrial(moduleID: module.id)
-                    self.preflightingModuleID = nil
-                    self.showToast("「\(module.name)」预检失败，未启用：\((error as? LocalizedError)?.errorDescription ?? "未知错误")")
+                await MainActor.run { [weak self] in
+                    guard let strongSelf = self else { return }
+                    strongSelf.launchSafety.endModuleTrial(moduleID: module.id)
+                    strongSelf.preflightingModuleID = nil
+                    strongSelf.showToast("「\(module.name)」预检失败，未启用：\((error as? LocalizedError)?.errorDescription ?? "未知错误")")
                 }
             }
         }

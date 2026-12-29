@@ -32,6 +32,8 @@ public extension QuickJSEngine {
 
     /// 注入兼容层与蜘蛛代码，并切换方言。`ext` 原样透传给 init(cfg).ext。
     func loadSpider(spiderJS: String, ext: String?, baseURL: String?) throws {
+        // 线程亲和：与 GuoApp loadModule 一致，全部 ctx 访问在 JS 线程
+        try jsExecutor.sync { [self] in
         try withContext { ctx in
             installHostObject(in: ctx)
             try evalRaw(FongMiSpiderShim.source, in: ctx)
@@ -44,6 +46,7 @@ public extension QuickJSEngine {
                 in: ctx)
             self.dialect = .fongmiSpider
         }
+        }
     }
 
     // MARK: - 全局函数调用（蜘蛛契约）
@@ -51,15 +54,16 @@ public extension QuickJSEngine {
     /// 调用全局函数并 JSON 序列化；未定义或返回 undefined → nil。
     func callGlobalFunction(name: String, args: String) throws -> Any? {
         let script = "JSON.stringify(typeof \(name) === 'function' ? (\(name)(\(args)) ?? null) : null)"
-        let result = try withContext { ctx in
-            try evalKeep(script, in: ctx)
+        let json = try withContext { ctx -> String in
+            let result = try evalKeep(script, in: ctx)
+            defer { JS_FreeValue(ctx, result) }
+            guard let cstr = JS_ToCString(ctx, result) else {
+                throw SandboxError.invalidExport("全局函数 \(name) 返回非法 JSON")
+            }
+            let text = String(cString: cstr)
+            JS_FreeCString(ctx, cstr)
+            return text
         }
-        defer { _ = try? withContext { JS_FreeValue($0, result) } }
-        guard let cstr = try withContext({ JS_ToCString($0, result) }) else {
-            throw SandboxError.invalidExport("全局函数 \(name) 返回非法 JSON")
-        }
-        let json = String(cString: cstr)
-        try? withContext { JS_FreeCString($0, cstr) }
         guard json != "null", let data = json.data(using: .utf8) else { return nil }
         return try? JSONSerialization.jsonObject(with: data)
     }

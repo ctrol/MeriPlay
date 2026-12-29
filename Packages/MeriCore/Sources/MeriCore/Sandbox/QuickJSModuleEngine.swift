@@ -106,6 +106,18 @@ private let jsEvalTypeGlobal: Int32 = 0   // JS_EVAL_TYPE_GLOBAL
 ///   `resolveMedia(episodeId)`→{url,headers}；宿主 `host.get/post/getJson`、
 ///   `host.getLocalStorage/setLocalStorage`。
 /// - 两套共用：`host.base64Encode/base64Decode/sha256/log`。
+/// JS 上下文状态盒：rt/ctx/锁/destroyed 独立于引擎对象生命周期。
+/// destroy() 常由 deinit 触发，异步释放闭包若强引用引擎 self，
+/// 会把正在析构的对象「复活」成僵尸，闭包执行时 self 已释放
+/// → use-after-free 崩溃（本地测试已复现 segfault）。
+/// 故释放闭包只持有状态盒与执行器，绝不持有引擎。
+final class JSStateBox: @unchecked Sendable {
+    let lock = NSRecursiveLock()
+    var rt: OpaquePointer?
+    var ctx: OpaquePointer?
+    var destroyed = false
+}
+
 public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngine, @unchecked Sendable {
     public let moduleID: String
     public let limits: SandboxLimits
@@ -119,8 +131,15 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     /// false = MeriPlay 存量契约。loadModule 时自动探测。
     public internal(set) var isNativeGuoApp = false
 
-    private var rt: OpaquePointer?
-    private var ctx: OpaquePointer?
+    let jsState = JSStateBox()
+    private var rt: OpaquePointer? {
+        get { jsState.rt }
+        set { jsState.rt = newValue }
+    }
+    private var ctx: OpaquePointer? {
+        get { jsState.ctx }
+        set { jsState.ctx = newValue }
+    }
     private var bridge: HostBridgeProtocol?
     /// bridge 独立锁：installBridge 可能在主线程调用，绝不能等 JS 执行锁，
     /// 否则 catalogPage 阻塞于 host.fetch 期间启用/切换模块会冻住主线程。
@@ -135,8 +154,11 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     let jsExecutor = JSThreadExecutor()
     private var deadlineNanos: UInt64 = 0
     /// 递归锁：withContext 持锁期间 JS 回调（host.*）会再次进入（同线程可重入）
-    private let stateLock = NSRecursiveLock()
-    private var destroyed = false
+    private var stateLock: NSRecursiveLock { jsState.lock }
+    private var destroyed: Bool {
+        get { jsState.destroyed }
+        set { jsState.destroyed = newValue }
+    }
 
     public init(moduleID: String, limits: SandboxLimits = SandboxLimits()) {
         self.moduleID = moduleID
@@ -148,8 +170,15 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     // MARK: - QuickJSRuntime 协议
 
     public func evaluate(_ script: String) throws {
-        try withContext { ctx in
-            try evalRaw(script, in: ctx)
+        // 线程亲和：JSContext 的全部访问（创建/求值/导出/销毁）只发生在
+        // 专用 JS 线程。旧实现 evaluate/loadSpider 在调用线程直接碰 ctx，
+        // 与 JS 线程上的导出调用靠递归锁串行——锁能防并发，但 QuickJS 的
+        // 栈顶基准、interrupt deadline 都是线程相关状态，跨线程交替执行
+        // 是真机崩溃的嫌疑面，统一收敛到 JS 线程。
+        try jsExecutor.sync { [self] in
+            try withContext { ctx in
+                try evalRaw(script, in: ctx)
+            }
         }
     }
 
@@ -191,37 +220,29 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     }
 
     public func destroy() {
-        // 执行中（host.fetch 阻塞）时不要堵调用线程：延后到后台等锁释放再销毁，
-        // 避免池淘汰/卸载在主线程冻住。destroyed 标记先行，后续调用直接报错。
-        guard stateLock.try() else {
-            loadedLock.lock()
-            let already = destroyed
-            destroyed = true
-            loadedLock.unlock()
-            if !already {
-                DispatchQueue.global(qos: .utility).async { [self] in
-                    stateLock.lock()
-                    freeContextLocked()
-                    stateLock.unlock()
-                    jsExecutor.stop()
-                }
-            }
-            return
-        }
-        defer { stateLock.unlock() }
-        freeContextLocked()
-        jsExecutor.stop()
-    }
-
-    private func freeContextLocked() {
+        // 线程亲和 + 防执行中释放：只标记 destroyed，真正的
+        // JS_FreeContext/JS_FreeRuntime 排队到专用 JS 线程、在当前
+        // 在途调用之后执行。旧实现有三条释放路径（调用线程直放、
+        // 后台等锁放、JS 线程递归锁 try 成功后执行中途放），
+        // 跨线程释放与执行中释放都是真机崩溃嫌疑面。
         loadedLock.lock()
+        let already = destroyed
         destroyed = true
         loadedContentHash = nil
         loadedLock.unlock()
-        if let ctx { JS_FreeContext(ctx) }
-        if let rt { JS_FreeRuntime(rt) }
-        ctx = nil
-        rt = nil
+        guard !already else { return }
+        // 只捕获状态盒与执行器，不捕获 self（deinit 复活僵尸问题，见 JSStateBox）
+        let box = jsState
+        let executor = jsExecutor
+        executor.async {
+            box.lock.lock()
+            if let ctx = box.ctx { JS_FreeContext(ctx) }
+            if let rt = box.rt { JS_FreeRuntime(rt) }
+            box.ctx = nil
+            box.rt = nil
+            box.lock.unlock()
+            executor.stop()
+        }
     }
 
     // MARK: - JSModuleEngine 协议（async 外壳 → 私有串行队列同步执行；方言路由见各方法）
@@ -395,12 +416,15 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     /// 调用 `__exports.<call>`；导出不存在返回 nil（可选能力探测）。
     private func callExportOptional(_ call: String) throws -> Any? {
+        // JSValue 的求值/转换/释放在同一个 withContext 内完成，
+        // 不跨锁边界 defer 释放（旧写法 defer 里再套 withContext，
+        // 释放时机与上下文生命周期耦合，是所有权审计的嫌疑面）。
         let exists = try withContext { ctx -> Bool in
             let result = try evalKeep("typeof __exports.search === 'function'", in: ctx)
-            defer { _ = try? withContext { JS_FreeValue($0, result) } }
-            guard let cstr = try withContext({ JS_ToCString($0, result) }) else { return false }
+            defer { JS_FreeValue(ctx, result) }
+            guard let cstr = JS_ToCString(ctx, result) else { return false }
             let flag = String(cString: cstr) == "true"
-            try? withContext { JS_FreeCString($0, cstr) }
+            JS_FreeCString(ctx, cstr)
             return flag
         }
         guard exists else { return nil }
@@ -501,15 +525,16 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         // 导出缺失应归类为 invalidExport，而不是 JS TypeError
         let name = call.prefix(while: { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "$" })
         let script = "typeof __exports.\(name) === 'function' ? JSON.stringify(__exports.\(call)) : undefined"
-        let result = try withContext { ctx in
-            try evalKeep(script, in: ctx)
+        let json = try withContext { ctx -> String in
+            let result = try evalKeep(script, in: ctx)
+            defer { JS_FreeValue(ctx, result) }
+            guard let cstr = JS_ToCString(ctx, result) else {
+                throw SandboxError.invalidExport("导出函数返回非对象（JSON.stringify 失败）")
+            }
+            let text = String(cString: cstr)
+            JS_FreeCString(ctx, cstr)
+            return text
         }
-        defer { _ = try? withContext { JS_FreeValue($0, result) } }
-        guard let cstr = try withContext({ JS_ToCString($0, result) }) else {
-            throw SandboxError.invalidExport("导出函数返回非对象（JSON.stringify 失败）")
-        }
-        let json = String(cString: cstr)
-        try? withContext { JS_FreeCString($0, cstr) }
         guard json != "undefined", json != "null", let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) else {
             throw SandboxError.invalidExport("导出函数返回 undefined 或非法 JSON")

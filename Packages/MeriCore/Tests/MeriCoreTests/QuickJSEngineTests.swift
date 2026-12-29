@@ -192,6 +192,23 @@ final class QuickJSEngineTests: XCTestCase {
         }
     }
 
+    /// 回归：deinit 触发 destroy 时异步释放闭包不得强引用 self。
+    /// 旧实现闭包捕获 self 会复活正在析构的对象，JS 线程执行
+    /// 释放时访问已释放内存 → segfault（本地已复现）。
+    func testEngineDeinitDoesNotCrash() async throws {
+        for _ in 0..<20 {
+            var engine: QuickJSEngine? = QuickJSEngine(moduleID: "deinit.test")
+            engine?.installBridge(StaticHostBridge())
+            try engine?.loadModule(
+                mainJS: "module.exports = {categories: function(){return [{id:'1',name:'电影'}];}};",
+                manifestJSON: "{}")
+            _ = try await engine?.categories()
+            engine = nil   // deinit → destroy → JS 线程异步释放
+        }
+        // 给 JS 线程时间执行排队的释放闭包
+        try await Task.sleep(nanoseconds: 300_000_000)
+    }
+
     // MARK: - 模块工厂（安装器 → 引擎全链路）
 
     func testFactoryCreatesQuickJSEngineFromInstalledModule() async throws {

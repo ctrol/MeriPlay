@@ -70,6 +70,27 @@ struct SourceCenterContent: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
+                if model.safeMode {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("安全模式", systemImage: "shield.lefthalf.filled")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.orange)
+                        Text(model.safeModeNotice ?? "上次启动异常退出，未自动加载第三方模块。重新启用模块会先隔离预检。")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button(role: .destructive) {
+                            model.disableAllThirdPartyModules()
+                        } label: {
+                            Text("停用全部第三方模块")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12))
+                    .cornerRadius(12)
+                }
                 ForEach(groups, id: \.origin) { group in
                     groupSection(group)
                 }
@@ -135,10 +156,15 @@ struct SourceCenterContent: View {
                     SourceModuleRow(
                         module: module,
                         isActive: module.id == model.activeModuleID,
+                        isPreflighting: model.preflightingModuleID == module.id,
                         onToggle: { newValue in
-                            model.mutateStore { $0.setEnabled(newValue, moduleID: module.id) }
-                            model.showToast("\(module.name)：\(newValue ? "已启用" : "已停用")")
-                            if newValue { model.setActive(module) }
+                            // GuoApp 脚本模块启用先隔离预检，成功才落盘；
+                            // 预检期间崩溃也不会形成崩溃循环（见 LaunchSafety）
+                            if newValue {
+                                model.enableModule(module)
+                            } else {
+                                model.disableModule(module)
+                            }
                         },
                         onDomain: {
                             let count = model.sourceStore.module(id: module.id)?.hosts.count ?? 0
@@ -151,7 +177,7 @@ struct SourceCenterContent: View {
                         // 已启用模块点行即设为当前源（首页立即切换）
                         if module.enabled && module.available
                             && (module.origin == .fongmi || module.origin == .guoapp) {
-                            model.setActive(module)
+                            model.requestActivate(module)
                         }
                     }
                 }

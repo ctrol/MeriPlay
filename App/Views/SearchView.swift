@@ -152,6 +152,7 @@ struct SearchView: View {
             case 1:
                 let enabled = model.sourceStore.all().filter {
                     $0.enabled && $0.origin != .local && $0.available
+                        && !(model.safeMode && $0.origin == .guoapp)
                 }
                 lines = await searchModules(enabled, keyword: word)
             default:

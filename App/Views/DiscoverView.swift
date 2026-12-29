@@ -45,6 +45,24 @@ struct DiscoverView: View {
         NavigationView {
             VStack(spacing: 0) {
                 sourceCapsule
+                if model.safeMode, let notice = model.safeModeNotice {
+                    HStack(spacing: 8) {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .foregroundColor(.orange)
+                        Text(notice)
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("站源中心") { model.showSourceCenter = true }
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Theme.cardBG)
+                    .cornerRadius(10)
+                    .padding(.horizontal, 14)
+                }
                 if isFongmiModule { siteCapsule }
                 categoryTabs
                 if isLoading {
@@ -150,9 +168,24 @@ struct DiscoverView: View {
             reloadFongmi(module, generation: generation)
             return
         }
+        // 安全模式下绝不自动加载 GuoApp 脚本模块（崩溃循环止血）；
+        // 用户在站源中心重新启用并通过预检后才会退出安全模式。
+        if model.safeMode, module.origin == .guoapp {
+            inFlightReloadKey = nil
+            isLoading = false
+            items = []
+            loadError = model.safeModeNotice ?? "安全模式：未自动加载第三方模块"
+            return
+        }
         items = []
         let factory = model.engineFactory
         let categoryIndex = self.categoryIndex
+        // 试运行标记：加载 GuoApp 模块前同步落盘，崩溃后下次启动
+        // 安全模式能指出并停用嫌疑模块；成功/已处理失败后清除。
+        let safety = model.launchSafety
+        if module.origin == .guoapp {
+            safety.beginModuleTrial(moduleID: module.id)
+        }
         // 引擎创建（含 loadModule）与模块执行都离开主线程（detached，
         // 不继承 MainActor）：真实模块 catalogPage 会多次 host.fetch
         // 域名轮换，堵主线程会被系统杀。
@@ -165,6 +198,7 @@ struct DiscoverView: View {
                 let (list, _) = try await engine.catalogPage(
                     category: category?.id ?? "", page: 1)
                 await MainActor.run {
+                    safety.endModuleTrial(moduleID: module.id)
                     guard generation == reloadGeneration else { return }
                     inFlightReloadKey = nil
                     isLoading = false
@@ -175,6 +209,7 @@ struct DiscoverView: View {
                 }
             } catch ModuleEngineFactory.EngineError.builtinModule, ModuleEngineFactory.EngineError.unsupported(_) {
                 await MainActor.run {
+                    safety.endModuleTrial(moduleID: module.id)
                     guard generation == reloadGeneration else { return }
                     inFlightReloadKey = nil
                     isLoading = false
@@ -182,6 +217,7 @@ struct DiscoverView: View {
                 }
             } catch {
                 await MainActor.run {
+                    safety.endModuleTrial(moduleID: module.id)
                     guard generation == reloadGeneration else { return }
                     inFlightReloadKey = nil
                     isLoading = false
@@ -270,7 +306,7 @@ struct DiscoverView: View {
             Menu {
                 ForEach(switchableModules) { module in
                     Button {
-                        model.setActive(module)
+                        model.requestActivate(module)
                     } label: {
                         Label(
                             "\(module.name) · \(module.origin.label)",

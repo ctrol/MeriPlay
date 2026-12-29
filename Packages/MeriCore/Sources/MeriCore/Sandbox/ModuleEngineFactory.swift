@@ -198,7 +198,8 @@ public final class ModuleEngineFactory: @unchecked Sendable {
         )
     }
 
-    func quickJSEngine(for module: SourceModule) throws -> JSModuleEngine {
+    /// 读取已安装 GuoApp 模块的 manifest + main.js 原文。
+    func moduleFiles(for module: SourceModule) throws -> (manifestJSON: String, mainJS: String) {
         let dir = modulesRoot.appendingPathComponent(module.id, isDirectory: true)
         let manifestURL = dir.appendingPathComponent("manifest.json")
         let mainJSURL = dir.appendingPathComponent("main.js")
@@ -212,6 +213,28 @@ public final class ModuleEngineFactory: @unchecked Sendable {
               let manifestJSON = String(data: manifestData, encoding: .utf8) else {
             throw SandboxError.scriptFailure("manifest.json / main.js 非 UTF-8")
         }
+        return (manifestJSON, mainJS)
+    }
+
+    /// 启用前隔离预检（崩溃循环止血）：用独立引擎实例（不进上下文池、
+    /// 不污染已启用状态）在后台完整 loadModule + categories，
+    /// 成功才允许真正启用并设为当前源。预检失败抛错，调用方保持停用。
+    /// 非 QuickJS 模块无脚本执行风险，直接通过。
+    public func preflight(module: SourceModule) async throws {
+        guard module.engine == .quickjsSandbox else { return }
+        let files = try moduleFiles(for: module)
+        let bridge = bridge(sourceID: module.id, hosts: module.hosts)
+        let engine = QuickJSEngine(moduleID: module.id)
+        engine.installBridge(bridge)
+        defer { engine.destroy() }
+        try engine.loadModule(mainJS: files.mainJS, manifestJSON: files.manifestJSON)
+        _ = try await engine.categories()
+    }
+
+    func quickJSEngine(for module: SourceModule) throws -> JSModuleEngine {
+        let files = try moduleFiles(for: module)
+        let mainJS = files.mainJS
+        let manifestJSON = files.manifestJSON
 
         let bridge = bridge(sourceID: module.id, hosts: module.hosts)
         // 上下文池：≤6 个上下文 FIFO，同模块复用（QuickJSContextPool.shared）

@@ -42,6 +42,14 @@ final class AppModel: ObservableObject {
     @Published var pickedZipURL: URL?
     /// 当前激活源（发现页顶部胶囊）
     @Published var activeModuleID: String?
+    /// 启动安全模式：上次启动未走到稳定点（崩溃循环嫌疑）时为 true。
+    /// 安全模式下不自动加载第三方模块、当前源回退 FongMi，
+    /// 用户在站源中心重新启用（经隔离预检）后退出安全模式。
+    @Published var safeMode = false
+    @Published var safeModeNotice: String?
+    /// 正在隔离预检的模块 id（启用/切换时 UI 显示进度、禁用开关）
+    @Published var preflightingModuleID: String?
+    let launchSafety: LaunchSafety
     @Published var toast: String?
     /// SourceStore 非观察对象，通过该令牌驱动界面刷新
     @Published var storeRevision = 0
@@ -81,6 +89,12 @@ final class AppModel: ObservableObject {
             bridgeRoot: storeDir.appendingPathComponent("bridges", isDirectory: true)
         )
 
+        launchSafety = LaunchSafety(directory: storeDir)
+        // 崩溃循环止血：启动最早期评估上次启动是否走到稳定点。
+        // 标记同步落盘；若上次在启用/加载第三方模块时崩溃，
+        // 本次进入安全模式并停用嫌疑模块，保证 App 能打开。
+        let launchAssessment = launchSafety.beginLaunch()
+
         // BT 引擎（M2-3）：libtorrent session + 127.0.0.1 流服务
         let server = POSIXStreamServer()
         do {
@@ -112,10 +126,37 @@ final class AppModel: ObservableObject {
 
         // 当前源持久化恢复：启用 GuoApp 后闪退/重启不应又跳回第一个 FongMi 订阅，
         // 否则用户会以为已启用的模块在前端不存在。失效时回退第一个已启用源。
-        let savedActiveID = UserDefaults.standard.string(forKey: "meriplay.activeModuleID")
-        let enabledModules = sourceStore.all().filter { $0.enabled && $0.available && $0.origin != .local }
-        activeModuleID = enabledModules.first(where: { $0.id == savedActiveID })?.id
-            ?? enabledModules.first?.id
+        // 安全模式例外：上次崩溃时不恢复 GuoApp 当前源，停用嫌疑模块，
+        // 回退到已启用的 FongMi 订阅（无则本地能力），先保证 App 能打开。
+        if launchAssessment.crashedLastLaunch {
+            safeMode = true
+            var suspectName: String?
+            if let suspectID = launchAssessment.suspectModuleID,
+               let suspect = sourceStore.module(id: suspectID) {
+                suspectName = suspect.name
+                sourceStore.setEnabled(false, moduleID: suspectID)
+                engineFactory.destroyContext(moduleID: suspectID)
+            }
+            let fallback = sourceStore.all().first {
+                $0.enabled && $0.available && $0.origin == .fongmi
+            }
+            activeModuleID = fallback?.id
+            UserDefaults.standard.set(activeModuleID, forKey: "meriplay.activeModuleID")
+            safeModeNotice = suspectName.map {
+                "上次启动在加载「\($0)」时异常退出，已进入安全模式并停用该模块。可在站源中心重新启用（会先隔离预检）。"
+            } ?? "上次启动异常退出，已进入安全模式：未自动加载第三方模块。可在站源中心重新启用。"
+        } else {
+            let savedActiveID = UserDefaults.standard.string(forKey: "meriplay.activeModuleID")
+            let enabledModules = sourceStore.all().filter { $0.enabled && $0.available && $0.origin != .local }
+            activeModuleID = enabledModules.first(where: { $0.id == savedActiveID })?.id
+                ?? enabledModules.first?.id
+        }
+        // 首页稳定展示后清启动标记（5 秒无崩溃即视为稳定；
+        // 模块试运行标记不受影响，见 LaunchSafety）。
+        let safety = launchSafety
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            safety.markLaunchStable()
+        }
     }
 
     func acceptTerms() {
@@ -153,6 +194,85 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(module.id, forKey: "meriplay.activeModuleID")
         showSourceCenter = false
         showToast("已切换：\(module.name)")
+    }
+
+    /// 启用模块（站源中心开关）：GuoApp 脚本模块先隔离预检
+    /// （后台独立引擎 loadModule + categories），成功才落盘启用并
+    /// 设为当前源；预检失败保持停用并提示。试运行标记在预检前
+    /// 同步落盘——预检期间若崩溃，下次启动安全模式能指出嫌疑模块，
+    /// 且启用状态未落盘，不会形成崩溃循环。
+    func enableModule(_ module: SourceModule) {
+        guard module.available else { showToast("该源不可用"); return }
+        guard module.origin == .guoapp, module.engine == .quickjsSandbox else {
+            mutateStore { $0.setEnabled(true, moduleID: module.id) }
+            showToast("\(module.name)：已启用")
+            if module.origin == .fongmi { setActive(module) }
+            return
+        }
+        guard preflightingModuleID == nil else { return }
+        preflightingModuleID = module.id
+        launchSafety.beginModuleTrial(moduleID: module.id)
+        showToast("正在预检「\(module.name)」…")
+        let factory = engineFactory
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                try await factory.preflight(module: module)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.launchSafety.endModuleTrial(moduleID: module.id)
+                    self.preflightingModuleID = nil
+                    self.safeMode = false
+                    self.safeModeNotice = nil
+                    self.mutateStore { $0.setEnabled(true, moduleID: module.id) }
+                    if let fresh = self.sourceStore.module(id: module.id) {
+                        self.setActive(fresh)
+                    }
+                    self.showToast("\(module.name)：预检通过，已启用")
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.launchSafety.endModuleTrial(moduleID: module.id)
+                    self.preflightingModuleID = nil
+                    self.showToast("「\(module.name)」预检失败，未启用：\((error as? LocalizedError)?.errorDescription ?? "未知错误")")
+                }
+            }
+        }
+    }
+
+    func disableModule(_ module: SourceModule) {
+        mutateStore { $0.setEnabled(false, moduleID: module.id) }
+        engineFactory.destroyContext(moduleID: module.id)
+        showToast("\(module.name)：已停用")
+    }
+
+    /// 切换当前源（胶囊菜单/站源中心点行）：GuoApp 模块同样先预检，
+    /// 避免切换瞬间在首页加载路径上崩溃且当前源已落盘。
+    func requestActivate(_ module: SourceModule) {
+        guard module.available else { showToast("该源不可用"); return }
+        if module.origin == .guoapp, module.engine == .quickjsSandbox,
+           module.id != activeModuleID {
+            enableModule(module)
+            return
+        }
+        setActive(module)
+    }
+
+    /// 安全模式兜底：停用全部第三方模块，当前源回退本地。
+    func disableAllThirdPartyModules() {
+        mutateStore { store in
+            for module in store.all() where module.origin != .local {
+                store.setEnabled(false, moduleID: module.id)
+            }
+        }
+        for module in sourceStore.all() where module.origin != .local {
+            engineFactory.destroyContext(moduleID: module.id)
+        }
+        activeModuleID = nil
+        UserDefaults.standard.removeObject(forKey: "meriplay.activeModuleID")
+        safeMode = false
+        safeModeNotice = nil
+        showToast("已停用全部第三方模块")
     }
 
     // MARK: - 导入（含 adult 二次确认与导入审核）

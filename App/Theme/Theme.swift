@@ -72,6 +72,8 @@ struct CompatBadge: View {
 struct SourceModuleRow: View {
     let module: SourceModule
     var isActive: Bool = false
+    /// 隔离预检中：开关禁用并显示进度，避免重复触发
+    var isPreflighting: Bool = false
     let onToggle: (Bool) -> Void
     let onDomain: (() -> Void)?
     let onDetect: (() -> Void)?
@@ -137,6 +139,10 @@ struct SourceModuleRow: View {
 
             Spacer(minLength: 0)
 
+            if isPreflighting {
+                ProgressView()
+                    .padding(.top, 4)
+            }
             Toggle("", isOn: Binding(
                 get: { module.enabled },
                 set: { newValue in
@@ -145,7 +151,7 @@ struct SourceModuleRow: View {
                 }
             ))
             .labelsHidden()
-            .disabled(!module.available)
+            .disabled(!module.available || isPreflighting)
             .toggleStyle(SwitchToggleStyle(tint: Theme.accent))
         }
         .padding(12)

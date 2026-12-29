@@ -103,7 +103,7 @@ struct DiscoverView: View {
             .navigationTitle("")
             .navigationBarHidden(true)
         }
-        .onAppear(perform: reload)
+        .onAppear { reload() }
         .meriOnChange(of: model.activeModuleID) { _ in
             selectedSiteKey = nil
             fongmiCategories = []

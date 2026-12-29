@@ -59,6 +59,7 @@ public enum LiveTextParser {
     /// M3U：#EXTINF:-1 tvg-logo="…" group-title="分组",频道名 + URL 行
     public static func parseM3U(_ text: String) -> [LiveGroup] {
         var groups: [String: [Channel]] = [:]
+        var order: [String] = []
         var pendingName: String?
         var pendingGroup = "默认分组"
         var pendingLogo: URL?
@@ -77,14 +78,16 @@ public enum LiveTextParser {
                     urls: [ChannelLine(line: "线路1", url: url)],
                     logo: pendingLogo
                 )
+                if groups[pendingGroup] == nil { order.append(pendingGroup) }
                 groups[pendingGroup, default: []].append(channel)
                 pendingName = nil
                 pendingLogo = nil
             }
         }
-        return groups
-            .sorted { $0.key < $1.key }
-            .map { LiveGroup(id: "m3u:\($0.key)", name: $0.key, channels: $0.value) }
+        // 保留 M3U 中分组首次出现的顺序，避免字典排序打乱频道号与分组排列
+        return order.compactMap { key in
+            groups[key].map { LiveGroup(id: "m3u:\(key)", name: key, channels: $0) }
+        }
     }
 
     static func extractAttribute(from line: String, key: String? = nil, afterLastComma: Bool = false) -> String? {

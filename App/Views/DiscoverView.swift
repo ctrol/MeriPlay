@@ -11,6 +11,15 @@ struct DiscoverView: View {
     @State private var siteOptions: [FongMiSite] = []
     @State private var selectedSiteKey: String?
     @State private var fongmiCategories: [MediaCategory] = []
+    @State private var resumeTarget: ResumePlayTarget?
+
+    struct ResumePlayTarget: Identifiable {
+        let id = UUID()
+        let source: MediaSource
+        let historyID: String
+        let resumeAt: Double
+        let siteKey: String?
+    }
 
     var staticCategories: [String] {
         ["推荐", "榜单", "电影", "剧集", "短剧", "动漫", "纪录片"]
@@ -29,8 +38,12 @@ struct DiscoverView: View {
                 categoryTabs
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 14) {
+                        if let continued = model.playbackStore.continueWatching(limit: 1).first,
+                           let source = mediaSource(from: continued) {
+                            resumeCard(continued, source: source)
+                        }
                         if let first = items.first {
-                            continueCard(first)
+                            featureCard(first)
                         }
                         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                             // M3：详情页入口（线路/选集/云解析链起播）
@@ -60,7 +73,25 @@ struct DiscoverView: View {
             reload()
         }
         .meriOnChange(of: model.storeRevision) { _ in reload() }
+        .meriOnChange(of: model.historyRevision) { _ in }
         .meriOnChange(of: categoryIndex) { _ in reload() }
+        .fullScreenCover(item: $resumeTarget) { target in
+            NavigationView {
+                PlayerScreen(
+                    source: target.source,
+                    historyID: target.historyID,
+                    resumeAt: target.resumeAt,
+                    siteKey: target.siteKey
+                )
+                .environmentObject(model)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { resumeTarget = nil }
+                    }
+                }
+            }
+        }
         .meriOnChange(of: selectedSiteKey) { _ in
             categoryIndex = 0
             reload()
@@ -224,27 +255,65 @@ struct DiscoverView: View {
             : staticCategories
     }
 
-    func continueCard(_ item: MediaItem) -> some View {
+    /// 真实「继续观看」卡（M4-1）：点击恢复断点起播
+    func resumeCard(_ entry: WatchHistoryEntry, source: MediaSource) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             RoundedRectangle(cornerRadius: 14)
                 .fill(LinearGradient(colors: [Theme.brandGreen.opacity(0.35), Theme.brandYellow.opacity(0.25)],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
                 .frame(height: 120)
                 .overlay(
-                    VStack(spacing: 6) {
+                    VStack(spacing: 8) {
                         Image(systemName: "play.circle.fill")
                             .font(.system(size: 34))
                             .foregroundColor(.white)
-                        Text("继续观看")
+                        Text("继续观看 · \(Int(entry.progress * 100))%")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.white)
                     }
                 )
-            Text(item.title)
+            Text(entry.episodeName.map { "\(entry.title) · \($0)" } ?? entry.title)
                 .font(.system(size: 14, weight: .semibold))
                 .lineLimit(1)
+            ProgressView(value: entry.progress)
+                .tint(Theme.accent)
         }
-        .onTapGesture { model.showToast("播放功能见播放器（P-01）") }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            resumeTarget = ResumePlayTarget(
+                source: source, historyID: entry.id,
+                resumeAt: entry.position, siteKey: entry.siteKey)
+        }
+    }
+
+    /// 首推大卡：点击进入详情选集
+    func featureCard(_ item: MediaItem) -> some View {
+        NavigationLink {
+            if let module = model.activeModule {
+                DetailView(module: module, siteKey: selectedSiteKey, item: item)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(LinearGradient(colors: [Theme.accent.opacity(0.35), Theme.brandYellow.opacity(0.25)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(height: 120)
+                    .overlay(
+                        VStack(spacing: 6) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 30))
+                                .foregroundColor(.white)
+                            Text("精选推荐")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.white)
+                        }
+                    )
+                Text(item.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     func posterCard(_ item: MediaItem, rank: Int) -> some View {

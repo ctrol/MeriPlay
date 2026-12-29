@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import MeriCore
 
 /// 记录页（U-02 + §2.8 任务面板）：观看记录 / 下载 / BT 任务三段。
@@ -10,12 +11,30 @@ struct LibraryView: View {
     @State private var magnetInput = ""
     @State private var showMagnetSheet = false
     @State private var playing: StreamTarget?
+    @State private var playingHistory: HistoryPlayTarget?
+    @State private var showAddDownload = false
+    @State private var downloadURL = ""
+    @State private var downloadTitle = ""
+    @State private var shareURL: ShareURL?
     @State private var refreshTimer: Timer?
+
+    struct ShareURL: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
 
     struct StreamTarget: Identifiable {
         let id = UUID()
         let url: URL
         let title: String
+    }
+
+    struct HistoryPlayTarget: Identifiable {
+        let id = UUID()
+        let source: MediaSource
+        let historyID: String
+        let resumeAt: Double?
+        let siteKey: String?
     }
 
     var segments: [String] { ["观看记录", "下载", "BT 任务"] }
@@ -43,6 +62,13 @@ struct LibraryView: View {
                 magnetSheet
                     .environmentObject(model)
             }
+            .sheet(isPresented: $showAddDownload) {
+                addDownloadSheet
+                    .environmentObject(model)
+            }
+            .sheet(item: $shareURL) { target in
+                ShareSheet(items: [target.url])
+            }
             .fullScreenCover(item: $playing) { target in
                 NavigationView {
                     PlayerScreen(source: MediaSource(
@@ -55,6 +81,23 @@ struct LibraryView: View {
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("关闭") { playing = nil }
+                        }
+                    }
+                }
+            }
+            .fullScreenCover(item: $playingHistory) { target in
+                NavigationView {
+                    PlayerScreen(
+                        source: target.source,
+                        historyID: target.historyID,
+                        resumeAt: target.resumeAt,
+                        siteKey: target.siteKey
+                    )
+                    .environmentObject(model)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { playingHistory = nil }
                         }
                     }
                 }
@@ -80,33 +123,268 @@ struct LibraryView: View {
 
     // MARK: - 观看记录（U-02）
 
+    var historyGroups: [(String, [WatchHistoryEntry])] {
+        let all = model.playbackStore.allHistory()
+        let cal = Calendar.current
+        let today = all.filter { cal.isDateInToday($0.updatedAt) }
+        let yesterday = all.filter { cal.isDateInYesterday($0.updatedAt) }
+        let older = all.filter { !cal.isDateInToday($0.updatedAt) && !cal.isDateInYesterday($0.updatedAt) }
+        return [
+            ("今天", today), ("昨天", yesterday), ("更早", older)
+        ].filter { !$0.1.isEmpty }
+    }
+
     var watchHistory: some View {
         List {
-            Section("今天") {
-                Text("暂无记录")
-                    .font(.system(size: 13))
-                    .foregroundColor(.secondary)
+            if let continued = model.playbackStore.continueWatching(limit: 1).first,
+               let source = mediaSource(from: continued) {
+                Section("继续观看") {
+                    Button {
+                        playingHistory = HistoryPlayTarget(
+                            source: source, historyID: continued.id,
+                            resumeAt: continued.position, siteKey: continued.siteKey)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(continued.title).font(.system(size: 14, weight: .semibold))
+                                Spacer()
+                                Text(formatTime(continued.position)).font(.system(size: 11)).foregroundColor(.secondary)
+                            }
+                            Text(continued.episodeName ?? "续播上次进度")
+                                .font(.system(size: 12)).foregroundColor(.secondary)
+                            ProgressView(value: continued.progress)
+                                .tint(Theme.accent)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             if model.settings.incognito {
                 Section {
-                    Label("无痕模式已开启：本会话不写入历史", systemImage: "eye.slash")
+                    Label("无痕模式已开启：本会话不写入历史与进度", systemImage: "eye.slash")
                         .font(.system(size: 12))
                         .foregroundColor(Theme.accent)
+                }
+            }
+            if model.playbackStore.allHistory().isEmpty {
+                Section {
+                    Text("暂无观看记录。播放任意影片后将自动记录断点，可从「继续观看」一键续播。")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+            }
+            ForEach(historyGroups, id: \.0) { sectionTitle, entries in
+                Section(sectionTitle) {
+                    ForEach(entries) { entry in
+                        HStack(spacing: 10) {
+                            Button {
+                                playHistory(entry)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(entry.title)
+                                        .font(.system(size: 14, weight: .medium))
+                                        .lineLimit(1)
+                                    HStack(spacing: 8) {
+                                        if let ep = entry.episodeName {
+                                            Text(ep).font(.system(size: 11)).foregroundColor(.secondary)
+                                        }
+                                        if entry.duration > 0 {
+                                            Text("\(formatTime(entry.position)) / \(formatTime(entry.duration))")
+                                                .font(.system(size: 11)).foregroundColor(.secondary)
+                                        }
+                                        Spacer()
+                                        Text("\(Int(entry.progress * 100))%")
+                                            .font(.system(size: 11)).foregroundColor(Theme.accent)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                model.playbackStore.removeHistory(id: entry.id)
+                            } label: {
+                                Image(systemName: "xmark.circle").font(.system(size: 13)).foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            if !model.playbackStore.allHistory().isEmpty {
+                Section {
+                    Button {
+                        model.playbackStore.clearHistory()
+                        model.showToast("观看记录已清空")
+                    } label: {
+                        Text("清空观看记录").font(.system(size: 14)).foregroundColor(.red)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
         .listStyle(.insetGrouped)
     }
 
+    func playHistory(_ entry: WatchHistoryEntry) {
+        guard let source = mediaSource(from: entry) else {
+            model.showToast("该记录缺少起播地址，请从站源重新进入")
+            return
+        }
+        playingHistory = HistoryPlayTarget(
+            source: source, historyID: entry.id,
+            resumeAt: entry.position, siteKey: entry.siteKey)
+    }
+
+    func formatTime(_ seconds: Double) -> String {
+        let total = Int(seconds)
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
     var downloads: some View {
         List {
             Section {
-                Text("下载（U-04）为 P1：HLS 合并本地 mp4 后经「共享文件」导出；仅限合法授权内容")
-                    .font(.system(size: 12))
+                Button {
+                    showAddDownload = true
+                } label: {
+                    Label("添加离线导出（HLS / MP4 → MP4）", systemImage: "arrow.down.to.line")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(Theme.accent)
+                }
+                .buttonStyle(.plain)
+                Text("仅限合法授权内容：导出文件保存在沙箱缓存，完成后点「分享」转存到「文件」App。加密或 DRM 内容不支持系统导出。")
+                    .font(.system(size: 11))
                     .foregroundColor(.secondary)
+            }
+            Section("任务（\(model.downloadManager.items.count)）") {
+                if model.downloadManager.items.isEmpty {
+                    Text("暂无下载任务")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+                ForEach(model.downloadManager.items) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(item.title).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                            Spacer()
+                            Text(downloadStateLabel(item.state))
+                                .font(.system(size: 11)).foregroundColor(.secondary)
+                        }
+                        if item.state == .exporting || item.state == .waiting {
+                            ProgressView(value: item.progress, total: 1)
+                                .tint(Theme.accent)
+                            Text("\(Int(item.progress * 100))%")
+                                .font(.system(size: 11)).foregroundColor(.secondary)
+                        }
+                        if let error = item.errorText {
+                            Text(error).font(.system(size: 11)).foregroundColor(.orange)
+                        }
+                        HStack(spacing: 16) {
+                            if item.state == .completed, let url = item.destinationURL {
+                                Button {
+                                    shareURL = ShareURL(url: url)
+                                } label: {
+                                    Label("分享 / 存储到文件", systemImage: "square.and.arrow.up")
+                                        .font(.system(size: 12)).foregroundColor(Theme.accent)
+                                }
+                                .buttonStyle(.plain)
+                                Text(ByteCountFormatter.string(fromByteCount: item.fileSize, countStyle: .binary))
+                                    .font(.system(size: 11)).foregroundColor(.secondary)
+                            }
+                            if item.state == .exporting {
+                                Button {
+                                    model.downloadManager.cancel(item)
+                                } label: {
+                                    Label("取消", systemImage: "xmark.circle")
+                                        .font(.system(size: 12)).foregroundColor(.orange)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Spacer()
+                            Button {
+                                model.downloadManager.remove(item)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                                    .font(.system(size: 12)).foregroundColor(.red)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+            if model.downloadManager.items.contains(where: { $0.state == .completed }) {
+                Section {
+                    Button {
+                        model.downloadManager.clearCompleted()
+                    } label: {
+                        Text("清理已完成导出").font(.system(size: 13)).foregroundColor(.red)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .listStyle(.insetGrouped)
+    }
+
+    func downloadStateLabel(_ state: DownloadState) -> String {
+        switch state {
+        case .waiting: return "等待中"
+        case .exporting: return "导出中"
+        case .completed: return "已完成"
+        case .failed: return "失败"
+        case .cancelled: return "已取消"
+        }
+    }
+
+    var addDownloadSheet: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("粘贴直链（HLS .m3u8 或 MP4）")
+                    .font(.system(size: 14, weight: .semibold))
+                TextField("https://…/video.m3u8", text: $downloadURL)
+                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("文件名（可选）", text: $downloadTitle)
+                    .textFieldStyle(.roundedBorder)
+                Text("导出经系统 AVAssetExportSession 合并转封装为 MP4；仅用于合法授权内容，App 不缓存第三方站点凭据。")
+                    .font(.system(size: 11)).foregroundColor(.secondary)
+                Button {
+                    startDownload()
+                } label: {
+                    Text("开始导出")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Theme.accent)
+                        .foregroundColor(.white)
+                        .cornerRadius(12)
+                }
+                .buttonStyle(.plain)
+                .disabled(downloadURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                Spacer()
+            }
+            .padding(16)
+            .navigationTitle("新建离线导出")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showAddDownload = false }
+                }
+            }
+        }
+    }
+
+    func startDownload() {
+        let text = downloadURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: text), url.scheme == "http" || url.scheme == "https" else {
+            model.showToast("请输入合法的 http(s) 直链")
+            return
+        }
+        model.downloadManager.add(url: url, title: downloadTitle)
+        showAddDownload = false
+        downloadURL = ""
+        downloadTitle = ""
+        model.showToast("已开始离线导出")
     }
 
     // MARK: - BT 任务（T-01/T-03）
@@ -281,4 +559,15 @@ struct LibraryView: View {
         refreshTaskList()
         model.showToast("已移除任务（保留已下载数据）")
     }
+}
+
+/// 系统分享面板（U-04：将沙箱导出的 MP4 交给「存储到文件」）
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

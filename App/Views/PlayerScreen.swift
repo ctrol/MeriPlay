@@ -17,7 +17,16 @@ struct PlayerScreen: View {
     @State private var state: EnginePlaybackState = .preparing
     @State private var didFallback = false
     @State private var isPlaying = false
+    @State private var lastProgressSave = Date.distantPast
+    @State private var showDLNA = false
     let source: MediaSource
+    /// 观看历史键（M4-1：播放进度自动持久化，断点续播）
+    var historyID: String? = nil
+    var historyTitle: String? = nil
+    var resumeAt: Double? = nil
+    var siteKey: String? = nil
+    /// 直播频道不写入观看历史与断点（M4-2）
+    var isLive: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,8 +38,13 @@ struct PlayerScreen: View {
         }
         .navigationTitle(source.title.isEmpty ? "播放" : source.title)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showDLNA) {
+            DLNAPickerSheet(source: source)
+                .environmentObject(model)
+        }
         .onAppear(perform: startEngine)
         .onDisappear {
+            saveProgress()
             engine?.teardown()
             engine = nil
         }
@@ -123,6 +137,26 @@ struct PlayerScreen: View {
                 }
             }
 
+            Section("投播（P2）") {
+                HStack(spacing: 10) {
+                    AirPlayRoutePicker()
+                        .frame(width: 34, height: 34)
+                    Text("AirPlay（系统路由）").font(.system(size: 13))
+                    Spacer()
+                    Button {
+                        showDLNA = true
+                    } label: {
+                        Label("DLNA 设备", systemImage: "tv.and.mediabox")
+                            .font(.system(size: 13))
+                            .foregroundColor(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text("投播将当前媒体地址发送给用户在局域网内选择的设备；DLNA 仅扫描私网渲染设备。")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+            }
+
             Section {
                 Button {
                     switchEngine(to: EngineScheduler.fallback(for: engineKind) ?? engineKind, resume: true)
@@ -157,20 +191,68 @@ struct PlayerScreen: View {
     func startEngine() {
         rate = model.settings.defaultRate
         engineKind = EngineScheduler.resolve(for: source, preference: model.settings.enginePreference)
+        recordHistoryIfNeeded()
         createEngine(kind: engineKind)
+    }
+
+    /// 起播时写入/刷新历史元数据，后续由 onTimeTick 节流更新进度（M4-1 / P-06）
+    func recordHistoryIfNeeded() {
+        guard !model.settings.incognito, !isLive else { return }
+        let key = historyID ?? WatchHistoryEntry.makeID(
+            sourceId: "local", originId: source.url.absoluteString)
+        let existing = model.playbackStore.entry(id: key)
+        let entry = WatchHistoryEntry(
+            id: key,
+            sourceId: existing?.sourceId ?? "local",
+            originId: existing?.originId ?? source.url.absoluteString,
+            title: historyTitle ?? existing?.title ?? (source.title.isEmpty ? "本地播放" : source.title),
+            coverURL: existing?.coverURL,
+            episodeID: existing?.episodeID,
+            episodeName: existing?.episodeName,
+            lineName: existing?.lineName,
+            position: existing?.position ?? 0,
+            duration: existing?.duration ?? 0,
+            updatedAt: Date(),
+            playbackURL: source.url,
+            playbackHeaders: source.headers,
+            siteKey: siteKey ?? existing?.siteKey
+        )
+        model.playbackStore.record(entry)
+        model.notifyHistoryChanged()
+    }
+
+    /// 恢复进度：仅恢复 5s 之后、距结尾 15s 之前的断点，避免从头/直接从结尾起播
+    func initialResumePosition() -> Double? {
+        if let resumeAt, resumeAt > 5 { return resumeAt }
+        guard let key = historyID, let saved = model.playbackStore.entry(id: key),
+              saved.position > 5 else { return nil }
+        if saved.duration > 0 && saved.position > saved.duration - 15 { return nil }
+        return saved.position
     }
 
     func createEngine(kind: PlayerEngineKind) {
         let newEngine = PlayerEngineFactory.make(kind: kind)
         newEngine.onState = { newState in
-            handleState(newState)
+            self.handleState(newState)
         }
         newEngine.onTimeTick = { pos, dur in
             position = pos
             if dur > 0 { duration = dur }
+            if Date().timeIntervalSince(lastProgressSave) >= 5 {
+                saveProgress()
+            }
         }
         engine = newEngine
-        newEngine.prepare(url: source.url, rate: rate, autoplay: true, resumeAt: nil)
+        newEngine.prepare(url: source.url, rate: rate, autoplay: true,
+                          resumeAt: initialResumePosition())
+    }
+
+    func saveProgress() {
+        guard !model.settings.incognito, !isLive, position > 0 else { return }
+        let key = historyID ?? "local::\(source.url.absoluteString)"
+        lastProgressSave = Date()
+        model.playbackStore.updateProgress(id: key, position: position, duration: duration)
+        model.notifyHistoryChanged()
     }
 
     /// 切换/降级引擎：继承当前进度（resume: true 时 seek 到已播位置）
@@ -193,9 +275,12 @@ struct PlayerScreen: View {
         state = newState
         switch newState {
         case .playing: isPlaying = true
-        case .paused, .stopped: isPlaying = false
+        case .paused, .stopped:
+            isPlaying = false
+            saveProgress()
         case .failed:
             isPlaying = false
+            saveProgress()
             // P-11 自动降级：仅一次，避免 AVPlayer↔VLC 无限互切
             if !didFallback, let fallback = EngineScheduler.fallback(for: engineKind) {
                 didFallback = true
@@ -249,6 +334,18 @@ struct PlayerSurface: UIViewRepresentable {
             engine.attach(canvas: uiView)
         }
     }
+}
+
+/// 由观看历史条目还原起播源（用于「继续观看」一键断点续播，M4-1）
+func mediaSource(from entry: WatchHistoryEntry) -> MediaSource? {
+    guard let url = entry.playbackURL else { return nil }
+    let title = entry.episodeName.map { "\(entry.title) · \($0)" } ?? entry.title
+    return MediaSource(
+        url: url,
+        headers: entry.playbackHeaders,
+        format: .infer(urlString: url.absoluteString),
+        title: title
+    )
 }
 
 /// 本地能力演示：从「粘贴 URL」直接播放（对应原型「本地能力」灰卡）。

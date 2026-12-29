@@ -44,6 +44,18 @@ public final class InterceptionLog: @unchecked Sendable {
         defer { lock.unlock() }
         return entries.filter { !$0.allowed }.count
     }
+
+    public func allowedCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.filter { $0.allowed }.count
+    }
+
+    public func clear() {
+        lock.lock()
+        entries = []
+        lock.unlock()
+    }
 }
 
 /// 统一网络层（S-06）：URLSession + 域名白名单 + 请求头注入。

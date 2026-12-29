@@ -30,6 +30,12 @@ public struct SourceModule: Identifiable, Codable, Hashable, Sendable {
     public var sites: [FongMiSite]?
     /// FongMi 订阅：解析规则 `parses`（M3-1 云解析链，P-09）
     public var parses: [FongMiParse]?
+    /// FongMi 订阅：内嵌直播分组（M4-2，L-01）
+    public var liveGroups: [LiveGroup]?
+    /// FongMi 订阅：远端直播列表 URL 引用（M4-2，L-01）
+    public var liveSources: [LiveSourceRef]?
+    /// 模块更新地址（S-09，M5-1）
+    public var updateURL: String?
     /// BT 模块搜索入口（v1）
     public var btSearch: BTSearchRule?
 
@@ -38,7 +44,9 @@ public struct SourceModule: Identifiable, Codable, Hashable, Sendable {
         api: Int? = nil, hosts: [String] = [], adult: Bool = false, enabled: Bool = false,
         available: Bool = true, compatibilityBadge: String? = nil, engine: ModuleEngine,
         parserName: String? = nil, manifestSHA256: String? = nil,
-        sites: [FongMiSite]? = nil, parses: [FongMiParse]? = nil, btSearch: BTSearchRule? = nil
+        sites: [FongMiSite]? = nil, parses: [FongMiParse]? = nil,
+        liveGroups: [LiveGroup]? = nil, liveSources: [LiveSourceRef]? = nil,
+        updateURL: String? = nil, btSearch: BTSearchRule? = nil
     ) {
         self.id = id
         self.name = name
@@ -56,7 +64,23 @@ public struct SourceModule: Identifiable, Codable, Hashable, Sendable {
         self.manifestSHA256 = manifestSHA256
         self.sites = sites
         self.parses = parses
+        self.liveGroups = liveGroups
+        self.liveSources = liveSources
+        self.updateURL = updateURL
         self.btSearch = btSearch
+    }
+}
+
+/// FongMi `lives[].url[]` 远端直播订阅引用（M4-2）
+public struct LiveSourceRef: Codable, Hashable, Sendable {
+    public var name: String
+    public var urls: [URL]
+    public var epgURL: URL?
+
+    public init(name: String, urls: [URL], epgURL: URL? = nil) {
+        self.name = name
+        self.urls = urls
+        self.epgURL = epgURL
     }
 }
 

@@ -11,6 +11,8 @@ public struct FongMiConfig: Sendable {
     public var sites: [FongMiSite]
     public var parses: [FongMiParse]
     public var liveGroups: [LiveGroup]
+    /// `lives[].url[]` 远端订阅地址（M4-2，交由 App 层经白名单异步拉取）
+    public var liveSources: [LiveSourceRef]
     public var notice: String?
 }
 
@@ -29,7 +31,7 @@ public enum FongMiConfigParser {
     }
 
     public static func build(from obj: [String: Any]) -> FongMiConfig {
-        var config = FongMiConfig(sites: [], parses: [], liveGroups: [])
+        var config = FongMiConfig(sites: [], parses: [], liveGroups: [], liveSources: [])
 
         if let spider = obj["spider"] as? String {
             // "url;md5;<md5>" 三段式
@@ -60,17 +62,36 @@ public enum FongMiConfigParser {
             }
         }
 
-        // lives（v1 简化：lives[].group → TXT 行解析）
+        // lives（M4-2：内嵌 group → TXT 解析；url / url[] → 远端订阅引用 + EPG）
         if let lives = obj["lives"] as? [[String: Any]] {
             var groups: [LiveGroup] = []
             for life in lives {
-                guard let name = life["name"] as? String else { continue }
+                let name = (life["name"] as? String) ?? "直播源"
                 if let group = life["group"] as? String {
-                    groups.append(contentsOf: LiveTextParser.parseTXT(group))
-                } else if let url = (life["url"] as? [[String: Any]])?.compactMap({ $0["url"] as? String }).first,
-                          let remote = URL(string: url) {
-                    // v1 保留 URL，由调用方异步拉取后回填
-                    groups.append(LiveGroup(id: "live:\(name)", name: name, channels: [Channel(id: "pending:\(name)", name: url, urls: [ChannelLine(line: "URL", url: remote)])]))
+                    let parsed = LiveTextParser.parseTXT(group)
+                    for g in parsed {
+                        let label = g.name == "默认分组" ? name : g.name
+                        let channels = g.channels.map { ch -> Channel in
+                            var copy = ch
+                            copy.id = "live:\(name):\(ch.id)"
+                            return copy
+                        }
+                        groups.append(LiveGroup(id: "live:\(name):\(label)", name: label, channels: channels))
+                    }
+                }
+                let rawURLs: [String] = {
+                    if let list = life["url"] as? [[String: Any]] {
+                        return list.compactMap { $0["url"] as? String }
+                    }
+                    if let single = life["url"] as? String { return [single] }
+                    return []
+                }()
+                let urls = rawURLs.flatMap { $0.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } }
+                    .compactMap { URL(string: $0) }
+                if !urls.isEmpty {
+                    let epg = ((life["epg"] as? String) ?? (life["epgUrl"] as? String))
+                        .flatMap(URL.init(string:))
+                    config.liveSources.append(LiveSourceRef(name: name, urls: urls, epgURL: epg))
                 }
             }
             config.liveGroups = groups

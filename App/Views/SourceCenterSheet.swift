@@ -70,18 +70,19 @@ struct SourceCenterContent: View {
 
             originStats
 
-            // 双主导入入口 + BT 分段导入入口（§4.2-1）
-            HStack(spacing: 10) {
-                importButton("导入 FongMi 订阅", color: Theme.color(for: .fongmi), icon: "arrow.down.doc") {
+            // 三类导入入口常驻（§4.2-1）：避免切分段时按钮跳动与文字截断；
+            // BT 清单为独立来源类型（T-05），任意分段均可导入，导入后自动切到 BT / 磁力。
+            HStack(spacing: 8) {
+                importButton("FongMi 订阅", color: Theme.color(for: .fongmi), icon: "arrow.down.doc") {
                     onImport(.fongmi)
+                    kindSegment = 0
                 }
-                importButton("导入 GuoApp 模块", color: Theme.color(for: .guoapp), icon: "shippingbox") {
+                importButton("GuoApp 模块", color: Theme.color(for: .guoapp), icon: "shippingbox") {
                     onImport(.guoapp)
                 }
-                if kindSegment == 2 {
-                    importButton("导入 BT 清单", color: Theme.color(for: .bt), icon: "magnet") {
-                        onImport(.bt)
-                    }
+                importButton("BT 清单", color: Theme.color(for: .bt), icon: "magnet") {
+                    onImport(.bt)
+                    kindSegment = 2
                 }
             }
             .padding(.horizontal, 14)
@@ -229,6 +230,7 @@ struct ImportGuoAppView: View {
     @State private var preview: SourceModule?
     @State private var errorText: String?
     @State private var reviewed = false
+    @State private var sourceURL: String?
 
     var body: some View {
         NavigationView {
@@ -303,31 +305,45 @@ struct ImportGuoAppView: View {
     func precheck() {
         errorText = nil
         preview = nil
-        guard let data = manifestText.data(using: .utf8) else {
-            errorText = "manifest 内容为空"
-            return
-        }
-        do {
-            let manifest = try GuoAppManifestParser.parse(data, hasMainJS: !mainJSText.isEmpty)
-            let caps = GuoAppManifestParser.capabilities(of: manifest)
-            model.showToast("能力：\(caps.names.joined(separator: " / "))")
-            preview = SourceModule(
-                id: manifest.id, name: manifest.name, version: manifest.version,
-                origin: .guoapp, kind: manifest.type == "live" ? .live : .vod,
-                api: manifest.api, hosts: manifest.hosts, adult: manifest.adult,
-                enabled: false, available: true,
-                compatibilityBadge: "能力 \(caps.names.count)/4",
-                engine: mainJSText.isEmpty ? .nativeDeclared : .quickjsSandbox
-            )
-        } catch {
-            errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        Task { @MainActor in
+            do {
+                var manifestBody = manifestText.trimmingCharacters(in: .whitespacesAndNewlines)
+                var jsBody = mainJSText.trimmingCharacters(in: .whitespacesAndNewlines)
+                sourceURL = ImportFetcher.isImportURL(manifestBody) ? manifestBody : nil
+                if ImportFetcher.isImportURL(manifestBody) {
+                    manifestBody = try await ImportFetcher.load(manifestBody)
+                    manifestText = manifestBody
+                }
+                if ImportFetcher.isImportURL(jsBody) {
+                    jsBody = try await ImportFetcher.load(jsBody)
+                    mainJSText = jsBody
+                }
+                guard let data = manifestBody.data(using: .utf8), !manifestBody.isEmpty else {
+                    errorText = "manifest 内容为空"
+                    return
+                }
+                let manifest = try GuoAppManifestParser.parse(data, hasMainJS: !jsBody.isEmpty)
+                let caps = GuoAppManifestParser.capabilities(of: manifest)
+                model.showToast("能力：\(caps.names.joined(separator: " / "))")
+                preview = SourceModule(
+                    id: manifest.id, name: manifest.name, version: manifest.version,
+                    origin: .guoapp, kind: manifest.type == "live" ? .live : .vod,
+                    api: manifest.api, hosts: manifest.hosts, adult: manifest.adult,
+                    enabled: false, available: true,
+                    compatibilityBadge: "能力 \(caps.names.count)/4",
+                    engine: jsBody.isEmpty ? .nativeDeclared : .quickjsSandbox
+                )
+            } catch {
+                errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+            }
         }
     }
 
     func install() {
         let result = model.importGuoApp(
             manifestData: manifestText.data(using: .utf8) ?? Data(),
-            mainJS: mainJSText.isEmpty ? nil : Data(mainJSText.utf8)
+            mainJS: mainJSText.isEmpty ? nil : Data(mainJSText.utf8),
+            updateURL: sourceURL
         )
         switch result {
         case .success(let module):
@@ -347,6 +363,7 @@ struct ImportFongMiView: View {
     @State private var bodyText = ""
     @State private var report: String?
     @State private var errorText: String?
+    @State private var sourceURL: String?
 
     var body: some View {
         NavigationView {
@@ -414,13 +431,25 @@ struct ImportFongMiView: View {
             return
         }
         let name = nameText.isEmpty ? "FongMi 订阅" : nameText
-
-        // URL 形态：M1 同步本地解析；真实拉取由网络层执行（含 // 注释容错）
-        if text.lowercased().hasPrefix("http") {
-            errorText = "M1 支持 JSON 粘贴导入；URL 拉取随 M2 网络任务下发（示例：http://xhztv.top/xhz）"
+        if ImportFetcher.isImportURL(text) {
+            sourceURL = text
+            Task { @MainActor in
+                do {
+                    let fetched = try await ImportFetcher.load(text)
+                    bodyText = fetched
+                    doImport(fetched, name: name)
+                } catch {
+                    errorText = (error as? LocalizedError)?.errorDescription ?? "订阅拉取失败"
+                }
+            }
             return
         }
-        switch model.importFongMi(text: text, name: name) {
+        sourceURL = nil
+        doImport(text, name: name)
+    }
+
+    func doImport(_ text: String, name: String) {
+        switch model.importFongMi(text: text, name: name, updateURL: sourceURL) {
         case .success(let module):
             let sites = module.sites ?? []
             let byEngine = Dictionary(grouping: sites, by: { $0.engine })
@@ -429,6 +458,12 @@ struct ImportFongMiView: View {
                 if let list = byEngine[engine], !list.isEmpty {
                     lines.append("\(engine.badge)：\(list.count) 站")
                 }
+            }
+            if let lives = module.liveSources, !lives.isEmpty {
+                lines.append("远端直播订阅：\(lives.count) 组")
+            }
+            if let groupCount = module.liveGroups?.count, groupCount > 0 {
+                lines.append("内嵌直播分组：\(groupCount) 组")
             }
             report = lines.joined(separator: "\n")
             model.showToast("已导入订阅：\(name)")
@@ -446,6 +481,7 @@ struct ImportBTView: View {
     @State private var manifestText = ""
     @State private var errorText: String?
     @State private var report: String?
+    @State private var sourceURL: String?
 
     var body: some View {
         NavigationView {
@@ -501,17 +537,31 @@ struct ImportBTView: View {
     func runImport() {
         errorText = nil
         report = nil
-        guard let data = manifestText.data(using: .utf8) else {
+        let text = manifestText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
             errorText = "清单内容为空"
             return
         }
-        switch model.importBT(manifestData: data) {
-        case .success(let module):
-            report = "搜索入口：\(module.btSearch?.url ?? "-")\n域名白名单：\(module.hosts.joined(separator: ", "))"
-            model.showToast("已导入 BT 模块：\(module.name)")
-            dismiss()
-        case .failure(let error):
-            errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        sourceURL = ImportFetcher.isImportURL(text) ? text : nil
+        Task { @MainActor in
+            do {
+                let body = ImportFetcher.isImportURL(text) ? try await ImportFetcher.load(text) : text
+                if ImportFetcher.isImportURL(text) { manifestText = body }
+                guard let data = body.data(using: .utf8) else {
+                    errorText = "清单内容为空"
+                    return
+                }
+                switch model.importBT(manifestData: data, updateURL: sourceURL) {
+                case .success(let module):
+                    report = "搜索入口：\(module.btSearch?.url ?? "-")\n域名白名单：\(module.hosts.joined(separator: ", "))"
+                    model.showToast("已导入 BT 模块：\(module.name)")
+                    dismiss()
+                case .failure(let error):
+                    errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                }
+            } catch {
+                errorText = (error as? LocalizedError)?.errorDescription ?? "清单拉取失败"
+            }
         }
     }
 }
@@ -561,12 +611,12 @@ struct CodeTextEditor: View {
 
 func importButton(_ title: String, color: Color, icon: String, action: @escaping () -> Void) -> some View {
     Button(action: action) {
-        HStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 13))
-            Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+        VStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 15))
+            Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 11)
+        .padding(.vertical, 9)
         .background(color.opacity(0.15))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(color.opacity(0.6), lineWidth: 1))
         .foregroundColor(color)

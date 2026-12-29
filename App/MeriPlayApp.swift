@@ -17,11 +17,20 @@ final class AppModel: ObservableObject {
     let streamServer: POSIXStreamServer?
     @Published var btEngineDegraded = false
 
+    /// 观看历史 / 继续观看 / 追剧（M4-1、M4-3）
+    let playbackStore: PlaybackStore
+    /// 离线导出管理器（M4-4）
+    let downloadManager: MediaExportManager
+
     @Published var settings: AppSettings {
         didSet {
             settingsStore.save(settings, to: "settings.json")
             // 云桥配置（M2-5）：写入即同步工厂，JAR 站点即时可用
             engineFactory.cloudBridgeConfig = settings.cloudBridge
+            network.update(policy: WhitelistNetworkClient.Policy(
+                strictWhitelist: settings.strictWhitelist,
+                extraHeaders: [:]
+            ))
         }
     }
     @Published var termsAccepted: Bool
@@ -32,11 +41,15 @@ final class AppModel: ObservableObject {
     @Published var toast: String?
     /// SourceStore 非观察对象，通过该令牌驱动界面刷新
     @Published var storeRevision = 0
+    /// PlaybackStore 非观察对象，通过该令牌驱动历史/继续观看刷新
+    @Published var historyRevision = 0
 
     func mutateStore(_ block: (SourceStore) -> Void) {
         block(sourceStore)
         storeRevision += 1
     }
+
+    func notifyHistoryChanged() { historyRevision += 1 }
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -47,6 +60,8 @@ final class AppModel: ObservableObject {
         installer = ManifestInstaller(modulesRoot: moduleDir)
         network = WhitelistNetworkClient()
         sourceStore = SourceStore(store: JSONFileStore(directory: storeDir))
+        playbackStore = PlaybackStore(store: JSONFileStore(directory: storeDir))
+        downloadManager = MediaExportManager(store: JSONFileStore(directory: storeDir))
         engineFactory = ModuleEngineFactory(
             network: network,
             modulesRoot: moduleDir,
@@ -74,6 +89,11 @@ final class AppModel: ObservableObject {
         termsAccepted = UserDefaults.standard.bool(forKey: "meriplay.terms.v1")
         // M2-5：云桥配置注入引擎工厂（JAR 站点经用户自建云桥消费）
         engineFactory.cloudBridgeConfig = initialSettings.cloudBridge
+        // 持久化的严格白名单策略在启动时即刻生效
+        network.update(policy: WhitelistNetworkClient.Policy(
+            strictWhitelist: initialSettings.strictWhitelist,
+            extraHeaders: [:]
+        ))
 
         // 默认激活第一个可用源
         activeModuleID = sourceStore.all().first(where: { $0.enabled && $0.origin != .local })?.id
@@ -118,12 +138,13 @@ final class AppModel: ObservableObject {
     // MARK: - 导入（含 adult 二次确认与导入审核）
 
     @discardableResult
-    func importGuoApp(manifestData: Data, mainJS: Data?) -> Result<SourceModule, Error> {
+    func importGuoApp(manifestData: Data, mainJS: Data?, updateURL: String? = nil) -> Result<SourceModule, Error> {
         do {
             if settings.importReview && manifestData.isEmpty {
                 return .failure(ImportError.emptyImport)
             }
-            let module = try installer.installGuoApp(manifestData: manifestData, mainJS: mainJS)
+            var module = try installer.installGuoApp(manifestData: manifestData, mainJS: mainJS)
+            if let updateURL { module.updateURL = updateURL }
             if module.adult && !settings.adultAllowed {
                 mutateStore { $0.upsert(module) }
                 return .success(module)  // 导入成功但保持禁用，提示需二次确认
@@ -135,27 +156,34 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func importFongMi(text: String, name: String) -> Result<SourceModule, Error> {
+    func importFongMi(text: String, name: String, updateURL: String? = nil) -> Result<SourceModule, Error> {
         do {
             let config = try FongMiConfigParser.parse(text)
             let unavailable = config.sites.filter { !$0.enabled }.count
             let jsCount = config.sites.filter { $0.engine == .jsSpider }.count
             let jarCount = config.sites.filter { $0.engine == .needCloudBridge }.count
-            // 域名白名单：站点 api host + parses 域名（M3-1 云解析链）
+            // 域名白名单：站点 api host + parses 域名 + 直播订阅/EPG 域名（M3-1 / M4-2）
             let siteHosts = config.sites.compactMap { URL(string: $0.api)?.host }
             let parseHosts = config.parses.compactMap { URL(string: $0.url)?.host }
+            let liveHosts = config.liveSources.flatMap { $0.urls.compactMap(\.host) }
+                + config.liveSources.compactMap { $0.epgURL?.host }
+            let liveCount = config.liveSources.count + config.liveGroups.count
             let module = SourceModule(
                 id: "fongmi.\(abs(name.hashValue))",
                 name: name,
                 version: "1.0",
                 origin: .fongmi, kind: .vod,
-                hosts: Array(Set(siteHosts + parseHosts).filter { !$0.isEmpty }),
+                hosts: Array(Set(siteHosts + parseHosts + liveHosts).filter { !$0.isEmpty }),
                 enabled: false, available: true,
                 compatibilityBadge: "\(config.sites.count) 站 · \(jsCount) JS · \(jarCount) 需云桥"
-                    + (config.parses.isEmpty ? " · 无 parses" : " · \(config.parses.count) 解析"),
+                    + (config.parses.isEmpty ? " · 无 parses" : " · \(config.parses.count) 解析")
+                    + (liveCount == 0 ? "" : " · \(liveCount) 直播"),
                 engine: .nativeDeclared,
                 sites: config.sites,
-                parses: config.parses
+                parses: config.parses,
+                liveGroups: config.liveGroups.isEmpty ? nil : config.liveGroups,
+                liveSources: config.liveSources.isEmpty ? nil : config.liveSources,
+                updateURL: updateURL
             )
             mutateStore { $0.upsert(module) }
             _ = unavailable
@@ -165,9 +193,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func importBT(manifestData: Data) -> Result<SourceModule, Error> {
+    func importBT(manifestData: Data, updateURL: String? = nil) -> Result<SourceModule, Error> {
         do {
-            let module = try installer.installBT(manifestData: manifestData)
+            var module = try installer.installBT(manifestData: manifestData)
+            if let updateURL { module.updateURL = updateURL }
             mutateStore { $0.upsert(module) }
             return .success(module)
         } catch {

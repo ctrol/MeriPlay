@@ -2,6 +2,14 @@ import Foundation
 
 /// 直播文本解析（L-01）：M3U 与 FongMi TXT 两种格式。
 public enum LiveTextParser {
+    /// 识别 M3U 播放列表（允许 BOM 与前导空行）
+    public static func isM3U(_ text: String) -> Bool {
+        let head = String(text.prefix(512))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+        return head.hasPrefix("#EXTM3U")
+    }
+
     /// TXT：`分组,#genre#` 声明分组；`频道名,urls#线路名1$线路名2`
     public static func parseTXT(_ text: String) -> [LiveGroup] {
         var groups: [LiveGroup] = []

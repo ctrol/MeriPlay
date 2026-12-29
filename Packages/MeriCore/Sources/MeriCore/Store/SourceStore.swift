@@ -25,6 +25,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     // 云桥（S-08，M2-5）：用户自建服务端，App 仅消费 CatVod Result
     public var cloudBridge: CloudBridgeConfig? = nil
 
+    // 搜索历史（M4-3，无痕模式不写入）
+    public var searchHistory: [String] = []
+
+    // 模块在线目录（S-09，M5-1）：用户自配置 JSON 目录地址，默认不启用
+    public var catalogURL: String? = nil
+
     public init() {}
 }
 

@@ -74,8 +74,8 @@ targets:
             LSHandlerRank: Owner
         LSSupportsOpeningDocumentsInPlace: true
         UIRequiresFullScreen: true
-        # 127.0.0.1 BT 本地流服务说明（最小 UsageDescription）
-        NSLocalNetworkUsageDescription: "MeriPlay 本地流服务通过 127.0.0.1 回环地址向播放器提供边下边播数据。"
+        # 127.0.0.1 BT 本地流服务 + 局域网 DLNA 设备发现（最小 UsageDescription）
+        NSLocalNetworkUsageDescription: "MeriPlay 本地流服务通过 127.0.0.1 回环地址提供边下边播数据，并仅在用户主动投播时发现局域网 DLNA 设备。"
   MeriPlayTests:
     type: bundle.unit-test
     platform: iOS

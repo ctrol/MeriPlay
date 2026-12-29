@@ -46,6 +46,25 @@ struct ProfileView: View {
                                 .foregroundColor(model.settings.cloudBridge != nil ? Theme.accent : .secondary)
                         }
                     }
+                    NavigationLink {
+                        ModuleCatalogPage()
+                    } label: {
+                        Label("模块目录与更新", systemImage: "arrow.triangle.2.circlepath.circle")
+                    }
+                }
+
+                Section("诊断与调试") {
+                    NavigationLink {
+                        DiagnosticsView()
+                    } label: {
+                        HStack {
+                            Label("诊断台", systemImage: "waveform.path.ecg")
+                            Spacer()
+                            Text("拦截 \(model.network.log.blockedCount())")
+                                .font(.system(size: 12))
+                                .foregroundColor(model.network.log.blockedCount() > 0 ? .orange : .secondary)
+                        }
+                    }
                 }
 
                 Section("设置") {

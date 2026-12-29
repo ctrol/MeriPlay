@@ -7,7 +7,8 @@ struct SearchView: View {
     @EnvironmentObject var model: AppModel
     @State private var keyword = ""
     @State private var scope = 0
-    @State private var history: [String] = []
+    /// 搜索历史持久化于 AppSettings（M4-3），无痕模式不写不显示
+    var history: [String] { model.settings.searchHistory }
     @State private var results: [String] = []
     @State private var btResults: [MagnetResult] = []
     @State private var searching = false
@@ -115,7 +116,7 @@ struct SearchView: View {
                 Text("搜索历史").font(.system(size: 12)).foregroundColor(.secondary)
                 Spacer()
                 Button {
-                    history = []
+                    model.settings.searchHistory = []
                 } label: {
                     Image(systemName: "trash").font(.system(size: 12)).foregroundColor(.secondary)
                 }
@@ -136,8 +137,8 @@ struct SearchView: View {
         let word = keyword.trimmingCharacters(in: .whitespaces)
         guard !word.isEmpty else { return }
         if !model.settings.incognito && !history.contains(word) {
-            history.insert(word, at: 0)
-            if history.count > 10 { history.removeLast() }
+            model.settings.searchHistory.insert(word, at: 0)
+            if model.settings.searchHistory.count > 10 { model.settings.searchHistory.removeLast() }
         }
         searchTask?.cancel()
         searching = true

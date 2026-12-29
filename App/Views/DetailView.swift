@@ -18,10 +18,15 @@ struct DetailView: View {
     @State private var resolvingEpisode: String?
     @State private var playTarget: PlayTarget?
     @State private var sniffPlan: ParseChainEngine.SniffPlan?
+    @State private var lastEpisode: Episode?
 
     struct PlayTarget: Identifiable {
         let id = UUID()
         let source: MediaSource
+        let historyID: String
+        let historyTitle: String
+        let siteKey: String?
+        let resumeAt: Double?
     }
 
     var body: some View {
@@ -37,8 +42,14 @@ struct DetailView: View {
         .onAppear(perform: loadDetail)
         .fullScreenCover(item: $playTarget) { target in
             NavigationView {
-                PlayerScreen(source: target.source)
-                    .environmentObject(model)
+                PlayerScreen(
+                    source: target.source,
+                    historyID: target.historyID,
+                    historyTitle: target.historyTitle,
+                    resumeAt: target.resumeAt,
+                    siteKey: target.siteKey
+                )
+                .environmentObject(model)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
@@ -50,7 +61,14 @@ struct DetailView: View {
         .sheet(item: $sniffPlan) { plan in
             SniffFlowView(plan: plan) { source in
                 sniffPlan = nil
-                playTarget = PlayTarget(source: source)
+                if let episode = lastEpisode {
+                    playTarget = makePlayTarget(source: source, episode: episode)
+                } else {
+                    let key = WatchHistoryEntry.makeID(sourceId: item.sourceId, originId: item.originId)
+                    playTarget = PlayTarget(source: source, historyID: key,
+                                            historyTitle: item.title, siteKey: siteKey,
+                                            resumeAt: model.playbackStore.entry(id: key)?.position)
+                }
             } onCancel: {
                 sniffPlan = nil
             }
@@ -71,7 +89,9 @@ struct DetailView: View {
                 } else {
                     engine = try model.engineFactory.engine(for: module)
                 }
-                let result = try await engine.detail(id: item.originId)
+                var result = try await engine.detail(id: item.originId)
+                result.isFollowed = model.playbackStore.isFollowed(id: result.item.id)
+                model.playbackStore.markRemarkSeen(id: result.item.id, remark: result.item.remark ?? item.remark)
                 detail = result
                 selectedLine = result.lines.keys.sorted().first
             } catch {
@@ -80,11 +100,30 @@ struct DetailView: View {
         }
     }
 
+    func toggleFollow(id: String) {
+        guard !model.settings.incognito else {
+            model.showToast("无痕模式不保存追剧")
+            return
+        }
+        let entry = FollowEntry(
+            id: id, sourceId: item.sourceId, originId: item.originId,
+            title: item.title, coverURL: item.cover,
+            remark: detail?.item.remark ?? item.remark,
+            lastSeenRemark: detail?.item.remark ?? item.remark,
+            siteKey: siteKey
+        )
+        let active = model.playbackStore.toggleFollow(entry)
+        detail?.isFollowed = active
+        model.notifyHistoryChanged()
+        model.showToast(active ? "已加入追剧" : "已取消追剧")
+    }
+
     // MARK: 选集播放（含云解析链）
 
     func play(_ episode: Episode) {
         guard resolvingEpisode == nil else { return }
         resolvingEpisode = episode.id
+        lastEpisode = episode
         Task { @MainActor in
             defer { resolvingEpisode = nil }
             do {
@@ -108,13 +147,13 @@ struct DetailView: View {
                     switch outcome {
                     case .direct(let resolved):
                         model.showToast("云解析成功：\(resolved.parserName ?? "")")
-                        playTarget = PlayTarget(source: resolved)
+                        playTarget = makePlayTarget(source: resolved, episode: episode)
                     case .needsSniff(let plan):
                         model.showToast("「\(plan.parseName)」为嗅探解析，已打开解析页")
                         sniffPlan = plan
                     }
                 } else {
-                    playTarget = PlayTarget(source: source)
+                    playTarget = makePlayTarget(source: source, episode: episode)
                 }
             } catch ParseChainEngine.ParseChainError.allFailed(let reasons) {
                 model.showToast("解析链失败：\(reasons.joined(separator: "；"))")
@@ -122,6 +161,21 @@ struct DetailView: View {
                 model.showToast((error as? LocalizedError)?.errorDescription ?? "起播失败")
             }
         }
+    }
+
+    /// 统一构造续播目标（M4-1）：嗅探成功后也复用同一历史键
+    func makePlayTarget(source: MediaSource, episode: Episode) -> PlayTarget {
+        let key = WatchHistoryEntry.makeID(
+            sourceId: item.sourceId, originId: item.originId,
+            lineName: episode.lineName, episodeName: episode.name)
+        let saved = model.playbackStore.entry(id: key)
+        return PlayTarget(
+            source: source,
+            historyID: key,
+            historyTitle: item.title,
+            siteKey: siteKey,
+            resumeAt: saved?.position
+        )
     }
 
     // MARK: 视图
@@ -153,6 +207,16 @@ struct DetailView: View {
                     Text(desc).font(.system(size: 12)).foregroundColor(.secondary)
                         .lineLimit(4)
                 }
+                let followID = unifiedID(sourceId: item.sourceId, originId: item.originId)
+                let followed = model.playbackStore.isFollowed(id: followID)
+                Button {
+                    toggleFollow(id: followID)
+                } label: {
+                    Label(followed ? "已追剧" : "追剧", systemImage: followed ? "heart.fill" : "heart")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(followed ? Theme.accent : .secondary)
+                }
+                .buttonStyle(.plain)
             }
             Spacer(minLength: 0)
         }

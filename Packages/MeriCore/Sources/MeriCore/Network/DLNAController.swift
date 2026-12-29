@@ -106,7 +106,7 @@ public final class DLNADiscoverer: @unchecked Sendable {
             + "MX: 1\r\n"
             + "ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n"
         _ = message.withCString { cstr in
-            withUnsafePointer(to: &addr) { ptr -> Int32 in
+            withUnsafePointer(to: &addr) { ptr in
                 ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
                     sendto(fd, cstr, strlen(cstr), 0, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }

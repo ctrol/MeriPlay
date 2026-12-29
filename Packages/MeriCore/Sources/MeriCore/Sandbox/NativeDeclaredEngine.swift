@@ -4,7 +4,7 @@ import Foundation
 /// 支持 JSON API 型 entry（categories/catalog/detail/play URL 模板）+ mapping.fields 字段映射；
 /// HTML 选择器解析（selectors）由 M2 的 QuickJS 沙箱路径承担，此处如实抛 notImplemented，
 /// 导入预检会据此标注「需适配发版」而不是静默失败。
-public final class NativeDeclaredEngine: JSModuleEngine {
+public final class NativeDeclaredEngine: JSModuleEngine, @unchecked Sendable {
     public let module: SourceModule
     public let manifest: GuoAppManifest
     public let network: WhitelistNetworkClient

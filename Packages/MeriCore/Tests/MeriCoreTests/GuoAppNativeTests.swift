@@ -269,4 +269,97 @@ final class GuoAppNativeTests: XCTestCase {
             XCTAssertTrue(((error as? LocalizedError)?.errorDescription ?? "").contains("不执行 main.js"))
         }
     }
+
+    // MARK: - 启用闪退回归（2026-12-29 真机反馈）
+
+    /// 慢网络桥：host.fetch 阻塞数秒，模拟真实模块域名轮换。
+    final class SlowHostBridge: HostBridgeProtocol, @unchecked Sendable {
+        var delay: TimeInterval = 2
+        var cache: [String: Data] = [:]
+        func fetch(url: URL, method: String, headers: [String: String], body: Data?) async throws -> Data {
+            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            return Data("<html>ok</html>".utf8)
+        }
+        func localStorageGet(key: String) -> String? { nil }
+        func localStorageSet(key: String, value: String) {}
+        func cacheGet(key: String) -> Data? { cache[key] }
+        func cacheSet(key: String, value: Data, ttl: TimeInterval) {
+            if ttl <= 0 { cache.removeValue(forKey: key) } else { cache[key] = value }
+        }
+        func base64Encode(_ input: Data) -> String { input.base64EncodedString() }
+        func base64Decode(_ input: String) -> Data? { Data(base64Encoded: input) }
+        func sha256Hex(_ input: Data) -> String { SHA256.hex(input) }
+        func log(_ message: String) {}
+    }
+
+    /// 启用模块时首页双重 reload：第二次 loadModule（同内容）不得在调用线程
+    /// 等待正在执行的 catalogPage，否则主线程被 host.fetch 长时间堵住被系统杀。
+    func testReloadSameModuleDoesNotBlockCaller() async throws {
+        let engine = QuickJSEngine(moduleID: "demo.slow")
+        let bridge = SlowHostBridge()
+        engine.installBridge(bridge)
+        let mainJS = """
+        module.exports = {
+          categories: function () { return [{id: "1", name: "电影"}]; },
+          catalogPage: function (page, category) {
+            var resp = host.fetch({ url: "https://www.example.local/list", timeoutMs: 20000 });
+            return { items: [{id: host.dramaId("1"), sourceId: "1", title: "片"}], hasMore: false };
+          }
+        };
+        """
+        let manifest = #"{"id":"demo.slow","name":"慢模块","version":"1","runtime":"js","api":1,"adult":false,"hosts":["www.example.local"]}"#
+        try engine.loadModule(mainJS: mainJS, manifestJSON: manifest)
+        let task = Task { try await engine.catalogPage(category: "1", page: 1) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let start = Date()
+        try engine.loadModule(mainJS: mainJS, manifestJSON: manifest)
+        engine.installBridge(bridge)
+        let blocked = Date().timeIntervalSince(start)
+        XCTAssertLessThan(blocked, 0.5, "同内容 loadModule/installBridge 不应阻塞调用线程")
+        let (list, _) = try await task.value
+        XCTAssertEqual(list.count, 1)
+    }
+
+    /// 网络等待不计入 JS 执行超时：fetch 2s、JS 超时 1s 仍应成功返回。
+    func testHostFetchWaitNotCountedAsJSTimeout() async throws {
+        var limits = SandboxLimits()
+        limits.executionTimeout = 1
+        let engine = QuickJSEngine(moduleID: "demo.slow2", limits: limits)
+        engine.installBridge(SlowHostBridge())
+        try engine.loadModule(mainJS: """
+        module.exports = {
+          categories: function () { return [{id: "1", name: "电影"}]; },
+          catalogPage: function (page, category) {
+            host.fetch({ url: "https://www.example.local/list", timeoutMs: 20000 });
+            host.fetch({ url: "https://www.example.local/list2", timeoutMs: 20000 });
+            return { items: [], hasMore: false };
+          }
+        };
+        """, manifestJSON: #"{"id":"demo.slow2","runtime":"js","api":1,"hosts":["www.example.local"]}"#)
+        let (list, _) = try await engine.catalogPage(category: "1", page: 1)
+        XCTAssertEqual(list.count, 0)
+    }
+
+    /// cacheSet(key, null, 0) 是真实模块的清除写法，不得存成字符串 "null"。
+    func testCacheSetNullClears() async throws {
+        let engine = QuickJSEngine(moduleID: "demo.cache")
+        let bridge = SlowHostBridge()
+        bridge.delay = 0
+        engine.installBridge(bridge)
+        try engine.loadModule(mainJS: """
+        module.exports = {
+          categories: function () {
+            host.cacheSet("k", "v", 60000);
+            var before = host.cacheGet("k");
+            host.cacheSet("k", null, 0);
+            var after = host.cacheGet("k");
+            return [{id: String(before), name: String(after)}];
+          },
+          catalogPage: function (page, category) { return { items: [], hasMore: false }; }
+        };
+        """, manifestJSON: #"{"id":"demo.cache","runtime":"js","api":1,"hosts":["www.example.local"]}"#)
+        let cats = try await engine.categories()
+        XCTAssertEqual(cats.first?.id, "v")
+        XCTAssertEqual(cats.first?.name, "undefined")
+    }
 }

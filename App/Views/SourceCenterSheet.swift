@@ -134,6 +134,7 @@ struct SourceCenterContent: View {
                 ForEach(modules) { module in
                     SourceModuleRow(
                         module: module,
+                        isActive: module.id == model.activeModuleID,
                         onToggle: { newValue in
                             model.mutateStore { $0.setEnabled(newValue, moduleID: module.id) }
                             model.showToast("\(module.name)：\(newValue ? "已启用" : "已停用")")
@@ -145,6 +146,14 @@ struct SourceCenterContent: View {
                         },
                         onDetect: { detect(module) }
                     )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        // 已启用模块点行即设为当前源（首页立即切换）
+                        if module.enabled && module.available
+                            && (module.origin == .fongmi || module.origin == .guoapp) {
+                            model.setActive(module)
+                        }
+                    }
                 }
             }
         }

@@ -11,6 +11,11 @@ struct DiscoverView: View {
     @State private var siteOptions: [FongMiSite] = []
     @State private var selectedSiteKey: String?
     @State private var fongmiCategories: [MediaCategory] = []
+    /// 非 FongMi 模块（GuoApp 等）的真实分类
+    @State private var moduleCategories: [MediaCategory] = []
+    /// reload 代次：启用模块会同时触发 storeRevision 与 activeModuleID 两次 reload，
+    /// 只认最新一代，避免双份引擎加载互相等锁、旧结果覆盖新结果。
+    @State private var reloadGeneration = 0
     @State private var resumeTarget: ResumePlayTarget?
 
     struct ResumePlayTarget: Identifiable {
@@ -59,9 +64,9 @@ struct DiscoverView: View {
                     }
                     .padding(14)
                 }
-                .background(Theme.darkBG)
+                .background(Theme.pageBG)
             }
-            .background(Theme.darkBG)
+            .background(Theme.pageBG)
             .navigationTitle("")
             .navigationBarHidden(true)
         }
@@ -69,6 +74,7 @@ struct DiscoverView: View {
         .meriOnChange(of: model.activeModuleID) { _ in
             selectedSiteKey = nil
             fongmiCategories = []
+            moduleCategories = []
             categoryIndex = 0
             reload()
         }
@@ -99,28 +105,44 @@ struct DiscoverView: View {
     }
 
     func reload() {
+        reloadGeneration += 1
+        let generation = reloadGeneration
         guard let module = model.activeModule else { items = []; return }
-        items = []
         if isFongmiModule {
-            reloadFongmi(module)
+            reloadFongmi(module, generation: generation)
             return
         }
-        Task { @MainActor in
+        items = []
+        let factory = model.engineFactory
+        let categoryIndex = self.categoryIndex
+        // 引擎创建（含 loadModule）与模块执行都离开主线程：
+        // 真实模块 catalogPage 会多次 host.fetch 域名轮换，堵主线程会被系统杀。
+        Task {
             do {
-                // M2-1：QuickJS 沙箱真实执行模块 main.js
-                let engine = try model.engineFactory.engine(for: module)
+                let engine = try factory.engine(for: module)
                 let categories = try await engine.categories()
+                let category = categories.indices.contains(categoryIndex)
+                    ? categories[categoryIndex] : categories.first
                 let (list, _) = try await engine.catalogPage(
-                    category: categories.first?.id ?? "", page: 1)
-                items = list
-                syncFollowRemarks(list)
-                model.showToast("已加载 \(list.count) 条目（\(module.origin.label) · QuickJS）")
+                    category: category?.id ?? "", page: 1)
+                await MainActor.run {
+                    guard generation == reloadGeneration else { return }
+                    moduleCategories = categories
+                    items = list
+                    syncFollowRemarks(list)
+                    model.showToast("已加载 \(list.count) 条目（\(module.name) · \(module.origin.label)）")
+                }
             } catch ModuleEngineFactory.EngineError.builtinModule, ModuleEngineFactory.EngineError.unsupported(_) {
-                items = placeholderItems(module)
+                await MainActor.run {
+                    guard generation == reloadGeneration else { return }
+                    items = placeholderItems(module)
+                }
             } catch {
-                // 沙箱异常 / 白名单拦截 / 网络失败：回退占位并如实提示
-                items = placeholderItems(module)
-                model.showToast("模块加载失败：\((error as? LocalizedError)?.errorDescription ?? "未知错误")")
+                await MainActor.run {
+                    guard generation == reloadGeneration else { return }
+                    items = placeholderItems(module)
+                    model.showToast("模块加载失败：\((error as? LocalizedError)?.errorDescription ?? "未知错误")")
+                }
             }
         }
     }
@@ -133,29 +155,40 @@ struct DiscoverView: View {
     }
 
     /// FongMi 订阅：按站点分流引擎（M2-4/M2-5）
-    func reloadFongmi(_ module: SourceModule) {
+    func reloadFongmi(_ module: SourceModule, generation: Int) {
         let enabled = (module.sites ?? []).filter { $0.enabled }
         guard let site = enabled.first(where: { $0.key == selectedSiteKey }) ?? enabled.first else {
             items = placeholderItems(module)
             return
         }
         if selectedSiteKey != site.key { selectedSiteKey = site.key }
-        Task { @MainActor in
+        let factory = model.engineFactory
+        let categoryIndex = self.categoryIndex
+        Task {
             do {
-                let engine = try await model.engineFactory.fongmiEngine(for: module, siteKey: site.key)
+                let engine = try await factory.fongmiEngine(for: module, siteKey: site.key)
                 let categories = try await engine.categories()
-                fongmiCategories = categories
                 let category = categories.indices.contains(categoryIndex) ? categories[categoryIndex] : nil
                 let (list, _) = try await engine.catalogPage(category: category?.id ?? "", page: 1)
-                items = list
-                syncFollowRemarks(list)
-                model.showToast("已加载 \(list.count) 条（\(site.name)\(category.map { " · \($0.name)" } ?? "")）")
+                await MainActor.run {
+                    guard generation == reloadGeneration else { return }
+                    fongmiCategories = categories
+                    items = list
+                    syncFollowRemarks(list)
+                    model.showToast("已加载 \(list.count) 条（\(site.name)\(category.map { " · \($0.name)" } ?? "")）")
+                }
             } catch ModuleEngineFactory.EngineError.bridgeNotConfigured(_) {
-                items = placeholderItems(module)
-                model.showToast("「\(site.name)」为 JAR 站点：请在「我的 → 云桥」配置自部署服务")
+                await MainActor.run {
+                    guard generation == reloadGeneration else { return }
+                    items = placeholderItems(module)
+                    model.showToast("「\(site.name)」为 JAR 站点：请在「我的 → 云桥」配置自部署服务")
+                }
             } catch {
-                items = placeholderItems(module)
-                model.showToast("站点加载失败：\((error as? LocalizedError)?.errorDescription ?? "未知错误")")
+                await MainActor.run {
+                    guard generation == reloadGeneration else { return }
+                    items = placeholderItems(module)
+                    model.showToast("站点加载失败：\((error as? LocalizedError)?.errorDescription ?? "未知错误")")
+                }
             }
         }
     }
@@ -171,10 +204,36 @@ struct DiscoverView: View {
         }
     }
 
+    /// 已启用的点播源（FongMi 订阅 + GuoApp 模块）：首页可直接切换，
+    /// 不必进站源中心。BT/本地能力不产出点播列表，不在此列。
+    var switchableModules: [SourceModule] {
+        model.sourceStore.all().filter {
+            $0.enabled && $0.available && ($0.origin == .fongmi || $0.origin == .guoapp)
+        }
+    }
+
     var sourceCapsule: some View {
         HStack(spacing: 10) {
-            Button {
-                model.showSourceCenter = true
+            Menu {
+                ForEach(switchableModules) { module in
+                    Button {
+                        model.setActive(module)
+                    } label: {
+                        Label(
+                            "\(module.name) · \(module.origin.label)",
+                            systemImage: module.id == model.activeModuleID ? "checkmark" : "circle"
+                        )
+                    }
+                }
+                if switchableModules.isEmpty {
+                    Text("暂无已启用的站源")
+                }
+                Divider()
+                Button {
+                    model.showSourceCenter = true
+                } label: {
+                    Label("站源中心（导入 / 启停）", systemImage: "shippingbox")
+                }
             } label: {
                 HStack(spacing: 6) {
                     Text(model.activeModule?.name ?? "选择站源")
@@ -186,12 +245,12 @@ struct DiscoverView: View {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
                 }
+                .foregroundColor(.primary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(Theme.darkCard)
+                .background(Theme.cardBG)
                 .cornerRadius(20)
             }
-            .buttonStyle(.plain)
 
             Spacer()
 
@@ -200,6 +259,7 @@ struct DiscoverView: View {
             } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 16))
+                    .foregroundColor(.primary)
             }
             .buttonStyle(.plain)
         }
@@ -220,7 +280,7 @@ struct DiscoverView: View {
                             .font(.system(size: 12, weight: selectedSiteKey == site.key ? .semibold : .regular))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(selectedSiteKey == site.key ? Theme.accent.opacity(0.25) : Theme.darkCard)
+                            .background(selectedSiteKey == site.key ? Theme.accent.opacity(0.25) : Theme.cardBG)
                             .foregroundColor(selectedSiteKey == site.key ? Theme.accent : .secondary)
                             .cornerRadius(12)
                     }
@@ -259,9 +319,13 @@ struct DiscoverView: View {
     }
 
     var displayCategories: [String] {
-        isFongmiModule && !fongmiCategories.isEmpty
-            ? fongmiCategories.map { $0.name }
-            : staticCategories
+        if isFongmiModule, !fongmiCategories.isEmpty {
+            return fongmiCategories.map { $0.name }
+        }
+        if !moduleCategories.isEmpty {
+            return moduleCategories.map { $0.name }
+        }
+        return staticCategories
     }
 
     /// 真实「继续观看」卡（M4-1）：点击恢复断点起播
@@ -329,7 +393,7 @@ struct DiscoverView: View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 12)
-                    .fill(Theme.darkCard)
+                    .fill(Theme.cardBG)
                     .frame(height: 170)
                     .overlay(
                         Image(systemName: "film")

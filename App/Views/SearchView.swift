@@ -2,7 +2,7 @@ import SwiftUI
 import MeriCore
 
 /// 搜索页（B-03）：当前模块 / 跨模块聚合 / BT 模块三范围。
-/// M2-4：模块引擎真实搜索（GuoApp 模块 + FongMi 站点 + 云桥），并发上限 5、单源超时 8s。
+/// M2-4：模块引擎真实搜索（GuoApp 模块 + FongMi 站点 + 云桥），并发上限 5、单源超时 30s。
 struct SearchView: View {
     @EnvironmentObject var model: AppModel
     @State private var keyword = ""
@@ -18,7 +18,7 @@ struct SearchView: View {
 
     enum SearchError: LocalizedError {
         case timeout
-        var errorDescription: String? { "源超时（8s）" }
+        var errorDescription: String? { "源超时（30s）" }
     }
 
     var body: some View {
@@ -41,7 +41,7 @@ struct SearchView: View {
                             ProgressView()
                             Text(scope == 2
                                  ? "BT 模块搜索中…（磁力站 HTML 规则）"
-                                 : "搜索中…（并发上限 5 · 单源超时 8 秒）")
+                                 : "搜索中…（并发上限 5 · 单源超时 30 秒）")
                                 .font(.system(size: 12))
                                 .foregroundColor(.secondary)
                         }
@@ -277,13 +277,13 @@ struct SearchView: View {
         } else {
             return []
         }
-        // 站点级并发（≤5，由上层分批控制；此处每源 8s 超时）
+        // 站点级并发（≤5，由上层分批控制；此处每源 30s 超时）
         var out: [String] = []
         for batch in stride(from: 0, to: sources.count, by: 5).map({ Array(sources[$0..<min($0 + 5, sources.count)]) }) {
             let lines = await withTaskGroup(of: [String].self) { group in
                 for (name, engine) in batch {
                     group.addTask {
-                        guard let items = try? await withTimeout(8, {
+                        guard let items = try? await withTimeout(30, {
                             try await engine.search(keyword: keyword, page: 1)
                         }) else { return [] }
                         return items.prefix(10).map { "[\(name)] \($0.title)\($0.remark.map { "（\($0)）" } ?? "")" }

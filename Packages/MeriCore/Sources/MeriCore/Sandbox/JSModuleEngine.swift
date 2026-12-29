@@ -2,7 +2,7 @@ import Foundation
 
 /// GuoApp 模块执行引擎协议（api 1/2 四能力，§3.2 接口契约）。
 /// `QuickJSRuntime`（M2 C 桥接）与 `NativeDeclaredEngine`（纯配置模块）都实现该协议。
-public protocol JSModuleEngine: AnyObject {
+public protocol JSModuleEngine: AnyObject, Sendable {
     func categories() async throws -> [MediaCategory]
     func catalogPage(category: String, page: Int) async throws -> (list: [MediaItem], hasMore: Bool)
     func detail(id: String) async throws -> MediaDetail

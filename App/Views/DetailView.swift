@@ -35,7 +35,7 @@ struct DetailView: View {
             Divider()
             content
         }
-        .background(Theme.darkBG)
+        .background(Theme.pageBG)
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarHidden(false)
@@ -87,7 +87,9 @@ struct DetailView: View {
                 if module.origin == .fongmi {
                     engine = try await model.engineFactory.fongmiEngine(for: module, siteKey: siteKey)
                 } else {
-                    engine = try model.engineFactory.engine(for: module)
+                    // 引擎创建含 loadModule，离开主线程，避免与执行中的模块调用等锁冻屏
+                    let factory = model.engineFactory
+                    engine = try await Task.detached { try factory.engine(for: module) }.value
                 }
                 var result = try await engine.detail(id: item.originId)
                 result.isFollowed = model.playbackStore.isFollowed(id: result.item.id)
@@ -131,7 +133,9 @@ struct DetailView: View {
                 if module.origin == .fongmi {
                     engine = try await model.engineFactory.fongmiEngine(for: module, siteKey: siteKey)
                 } else {
-                    engine = try model.engineFactory.engine(for: module)
+                    // 引擎创建含 loadModule，离开主线程，避免与执行中的模块调用等锁冻屏
+                    let factory = model.engineFactory
+                    engine = try await Task.detached { try factory.engine(for: module) }.value
                 }
                 let source = try await engine.resolveMedia(episodeID: episode.raw)
 
@@ -183,7 +187,7 @@ struct DetailView: View {
     var header: some View {
         HStack(spacing: 14) {
             RoundedRectangle(cornerRadius: 12)
-                .fill(Theme.darkCard)
+                .fill(Theme.cardBG)
                 .frame(width: 96, height: 136)
                 .overlay(
                     Image(systemName: "film")
@@ -265,7 +269,7 @@ struct DetailView: View {
                         } label: {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 8)
-                                    .fill(Theme.darkCard)
+                                    .fill(Theme.cardBG)
                                 if resolvingEpisode == episode.id {
                                     ProgressView()
                                 } else {

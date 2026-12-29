@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import MeriCore
 
 /// 品牌视觉（§4.3）与四类来源颜色。
@@ -6,8 +7,19 @@ enum Theme {
     static let brandGreen = Color(red: 0x8C/255, green: 0xC6/255, blue: 0x3F/255)
     static let brandYellow = Color(red: 0xE8/255, green: 0xD7/255, blue: 0x5B/255)
     static let ink = Color(red: 0x16/255, green: 0x1B/255, blue: 0x15/255)
-    static let darkBG = Color(red: 0x0E/255, green: 0x12/255, blue: 0x0E/255)
-    static let darkCard = Color(red: 0x1A/255, green: 0x20/255, blue: 0x1A/255)
+    /// 页面背景：随浅/深色模式自适应。禁止写死深色——浅色模式下
+    /// 语义文字是黑色，压在深色背景上不可读（2026-12-29 真机反馈）。
+    static let pageBG = Color(UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0x0E/255, green: 0x12/255, blue: 0x0E/255, alpha: 1)
+            : UIColor(red: 0xF4/255, green: 0xF6/255, blue: 0xF2/255, alpha: 1)
+    })
+    /// 卡片/胶囊背景：同上自适应
+    static let cardBG = Color(UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0x1A/255, green: 0x20/255, blue: 0x1A/255, alpha: 1)
+            : UIColor(red: 0xE6/255, green: 0xEB/255, blue: 0xE2/255, alpha: 1)
+    })
 
     static var accent: Color { brandGreen }
 
@@ -59,6 +71,7 @@ struct CompatBadge: View {
 /// 通用来源卡片：彩色左边框 + 徽章 + 启停开关
 struct SourceModuleRow: View {
     let module: SourceModule
+    var isActive: Bool = false
     let onToggle: (Bool) -> Void
     let onDomain: (() -> Void)?
     let onDetect: (() -> Void)?
@@ -78,6 +91,15 @@ struct SourceModuleRow: View {
                         .font(.system(size: 15, weight: .semibold))
                         .lineLimit(1)
                     OriginBadge(origin: module.origin, compact: true)
+                    if isActive {
+                        Text("当前")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Theme.accent)
+                            .cornerRadius(6)
+                    }
                     Spacer()
                 }
                 HStack(spacing: 6) {

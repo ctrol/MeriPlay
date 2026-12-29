@@ -8,5 +8,8 @@
 
 static inline JSValue meri_js_undefined(void) { return JS_UNDEFINED; }
 static inline JSValue meri_js_exception(void) { return JS_EXCEPTION; }
+static inline int meri_js_is_null_or_undefined(JSValue v) {
+    return JS_IsNull(v) || JS_IsUndefined(v);
+}
 
 #endif /* MERI_QUICKJS_SHIM_H */

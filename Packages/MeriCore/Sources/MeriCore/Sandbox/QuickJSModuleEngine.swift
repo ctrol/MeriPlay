@@ -39,6 +39,16 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     private var rt: OpaquePointer?
     private var ctx: OpaquePointer?
     private var bridge: HostBridgeProtocol?
+    /// bridge 独立锁：installBridge 可能在主线程调用，绝不能等 JS 执行锁，
+    /// 否则 catalogPage 阻塞于 host.fetch 期间启用/切换模块会冻住主线程。
+    private let bridgeLock = NSLock()
+    /// 已加载模块内容哈希：同内容重复 loadModule 直接返回（幂等），
+    /// 避免首页双重 reload 时第二次在主线程等执行锁被 watchdog 杀。
+    private let loadedLock = NSLock()
+    private var loadedContentHash: String?
+    /// 单次导出调用总时长上限（含多次 host.fetch 域名轮换），秒
+    var overallCallTimeout: TimeInterval = 90
+    private var callDeadlineNanos: UInt64 = 0
     private let jsQueue = DispatchQueue(label: "meriplay.quickjs.\(UUID().uuidString)")
     private var deadlineNanos: UInt64 = 0
     /// 递归锁：withContext 持锁期间 JS 回调（host.*）会再次进入（同线程可重入）
@@ -61,13 +71,24 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     }
 
     public func installBridge(_ bridge: HostBridgeProtocol) {
-        stateLock.lock()
+        bridgeLock.lock()
         self.bridge = bridge
-        stateLock.unlock()
+        bridgeLock.unlock()
+    }
+
+    private func currentBridge() -> HostBridgeProtocol? {
+        bridgeLock.lock()
+        defer { bridgeLock.unlock() }
+        return bridge
     }
 
     /// 注入 main.js 并完成 CommonJS 环境（分三段求值，避免转义问题）。
     public func loadModule(mainJS: String, manifestJSON: String) throws {
+        let contentHash = SHA256.hex(Data((mainJS + "\u{0}" + manifestJSON).utf8))
+        loadedLock.lock()
+        let alreadyLoaded = loadedContentHash == contentHash && dialect == .guoappAPI
+        loadedLock.unlock()
+        if alreadyLoaded { return }
         try withContext { ctx in
             // host.* 必须先于模块代码注册（模块顶层可能引用）
             installHostObject(in: ctx)
@@ -77,13 +98,37 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
             try evalRaw("globalThis.__manifest = JSON.parse(\(jsonLiteral(manifestJSON)));", in: ctx)
             isNativeGuoApp = Self.detectNativeGuoApp(manifestJSON: manifestJSON, ctx: ctx, eval: { try evalKeep($0, in: ctx) })
         }
+        loadedLock.lock()
+        loadedContentHash = contentHash
+        loadedLock.unlock()
     }
 
     public func destroy() {
-        stateLock.lock()
+        // 执行中（host.fetch 阻塞）时不要堵调用线程：延后到后台等锁释放再销毁，
+        // 避免池淘汰/卸载在主线程冻住。destroyed 标记先行，后续调用直接报错。
+        guard stateLock.try() else {
+            loadedLock.lock()
+            let already = destroyed
+            destroyed = true
+            loadedLock.unlock()
+            if !already {
+                DispatchQueue.global(qos: .utility).async { [self] in
+                    stateLock.lock()
+                    freeContextLocked()
+                    stateLock.unlock()
+                }
+            }
+            return
+        }
         defer { stateLock.unlock() }
-        guard !destroyed else { return }
+        freeContextLocked()
+    }
+
+    private func freeContextLocked() {
+        loadedLock.lock()
         destroyed = true
+        loadedContentHash = nil
+        loadedLock.unlock()
         if let ctx { JS_FreeContext(ctx) }
         if let rt { JS_FreeRuntime(rt) }
         ctx = nil
@@ -285,7 +330,10 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     func withContext<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
         stateLock.lock()
         defer { stateLock.unlock() }
-        if destroyed { throw SandboxError.scriptFailure("上下文已销毁") }
+        loadedLock.lock()
+        let isDestroyed = destroyed
+        loadedLock.unlock()
+        if isDestroyed { throw SandboxError.scriptFailure("上下文已销毁") }
         if rt == nil || ctx == nil {
             try createRuntime()
         }
@@ -334,6 +382,8 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         if let rt { JS_UpdateStackTop(rt) }
         deadlineNanos = DispatchTime.now().uptimeNanoseconds
             &+ UInt64(limits.executionTimeout * 1_000_000_000)
+        callDeadlineNanos = DispatchTime.now().uptimeNanoseconds
+            &+ UInt64(overallCallTimeout * 1_000_000_000)
         let result = script.withCString { cstr -> JSValue in
             JS_Eval(ctx, cstr, strlen(cstr), "<meriplay>", jsEvalTypeGlobal)
         }
@@ -526,9 +576,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     private func hostLog(_ ctx: OpaquePointer, _ value: JSValue) {
         guard let text = cString(value, in: ctx) else { return }
-        stateLock.lock()
-        let bridge = self.bridge
-        stateLock.unlock()
+        let bridge = currentBridge()
         bridge?.log(text)
     }
 
@@ -538,9 +586,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
               let requestURL = URL(string: urlString) else {
             return QuickJSEngine.throwString(ctx, "host.get: URL 非法")
         }
-        stateLock.lock()
-        let bridge = self.bridge
-        stateLock.unlock()
+        let bridge = currentBridge()
         guard let bridge else { return QuickJSEngine.throwString(ctx, "host.get: 桥接未安装") }
 
         var bodyData: Data?
@@ -596,10 +642,16 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
             }
             semaphore.signal()
         }
-        // 同步等待（JS 线程可阻塞；白名单拦截会立即抛错返回）
-        let waitResult = semaphore.wait(timeout: .now() + 30)
+        // 同步等待（JS 线程可阻塞；白名单拦截会立即抛错返回）。
+        // 等待时长不计入 JS 执行超时（域名轮换多次 fetch 不应被 8s 误杀），
+        // 但受单次调用总上限约束，超限明确报错而不是无限挂起。
+        let waitStart = DispatchTime.now().uptimeNanoseconds
+        let overallRemaining = callDeadlineNanos > waitStart
+            ? Double(callDeadlineNanos - waitStart) / 1_000_000_000 : 0
+        let waitResult = semaphore.wait(timeout: .now() + min(30, max(overallRemaining, 0.1)))
+        deadlineNanos &+= DispatchTime.now().uptimeNanoseconds &- waitStart
         if waitResult == .timedOut {
-            return QuickJSEngine.throwString(ctx, "host.get: 请求超时（30s）")
+            return QuickJSEngine.throwString(ctx, "host.get: 请求超时")
         }
         let (resultData, fetchError) = box.get()
         if let fetchError {
@@ -628,9 +680,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     private func hostStorageGet(_ ctx: OpaquePointer, _ key: JSValue) -> JSValue {
         guard let keyText = cString(key, in: ctx) else { return meri_js_undefined() }
-        stateLock.lock()
-        let bridge = self.bridge
-        stateLock.unlock()
+        let bridge = currentBridge()
         guard let bridge, let value = bridge.localStorageGet(key: keyText) else { return meri_js_undefined() }
         return value.withCString { cstr in JS_NewString(ctx, cstr) }
     }
@@ -640,10 +690,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
               let valueText = cString(value, in: ctx) else {
             return QuickJSEngine.throwString(ctx, "host.setLocalStorage 参数错误")
         }
-        stateLock.lock()
-        let bridge = self.bridge
-        stateLock.unlock()
-        bridge?.localStorageSet(key: keyText, value: valueText)
+        currentBridge()?.localStorageSet(key: keyText, value: valueText)
         return meri_js_undefined()
     }
 
@@ -662,9 +709,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
               let requestURL = URL(string: urlString) else {
             return QuickJSEngine.throwString(ctx, "host.fetch: url 非法")
         }
-        stateLock.lock()
-        let bridge = self.bridge
-        stateLock.unlock()
+        let bridge = currentBridge()
         guard let bridge else { return QuickJSEngine.throwString(ctx, "host.fetch: 桥接未安装") }
         let method = ((opts["method"] as? String) ?? "GET").uppercased()
         let headerMap = (opts["headers"] as? [String: String]) ?? [:]
@@ -700,8 +745,14 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
             }
             semaphore.signal()
         }
-        let waitSeconds = min(max(timeoutMs / 1000, 1), 60)
-        if semaphore.wait(timeout: .now() + waitSeconds) == .timedOut {
+        let waitStart = DispatchTime.now().uptimeNanoseconds
+        let overallRemaining = callDeadlineNanos > waitStart
+            ? Double(callDeadlineNanos - waitStart) / 1_000_000_000 : 0
+        let waitSeconds = min(max(timeoutMs / 1000, 1), 60, max(overallRemaining, 0.1))
+        let timedOut = semaphore.wait(timeout: .now() + waitSeconds) == .timedOut
+        // 网络等待不计入 JS 执行超时；总时长由 overallCallTimeout 兜底
+        deadlineNanos &+= DispatchTime.now().uptimeNanoseconds &- waitStart
+        if timedOut {
             return QuickJSEngine.throwErrorObject(ctx, message: "host.fetch: 请求超时", status: 0, body: "")
         }
         let (status, headers, data, error) = box.get()
@@ -731,17 +782,23 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     private func hostCacheGet(_ ctx: OpaquePointer, _ key: JSValue) -> JSValue {
         guard let keyText = cString(key, in: ctx) else { return meri_js_undefined() }
-        stateLock.lock()
-        let bridge = self.bridge
-        stateLock.unlock()
+        let bridge = currentBridge()
         guard let bridge, let data = bridge.cacheGet(key: keyText),
               let value = String(data: data, encoding: .utf8) else { return meri_js_undefined() }
         return value.withCString { cstr in JS_NewString(ctx, cstr) }
     }
 
     private func hostCacheSet(_ ctx: OpaquePointer, _ key: JSValue, _ value: JSValue, _ ttlMs: JSValue?) -> JSValue {
-        guard let keyText = cString(key, in: ctx),
-              let valueText = cString(value, in: ctx) else {
+        guard let keyText = cString(key, in: ctx) else {
+            return QuickJSEngine.throwString(ctx, "host.cacheSet 参数错误")
+        }
+        // 真实模块以 cacheSet(key, null, 0) 清除缓存；null 不能存成字符串 "null"
+        //（否则 cacheGet 返回真值字符串，反爬/域名缓存逻辑全乱）。
+        if meri_js_is_null_or_undefined(value) != 0 {
+            currentBridge()?.cacheSet(key: keyText, value: Data(), ttl: 0)
+            return meri_js_undefined()
+        }
+        guard let valueText = cString(value, in: ctx) else {
             return QuickJSEngine.throwString(ctx, "host.cacheSet 参数错误")
         }
         var ttl: TimeInterval = 3600
@@ -749,10 +806,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
             var ms: Double = 0
             if JS_ToFloat64(ctx, &ms, ttlMs) == 0, ms > 0 { ttl = ms / 1000 }
         }
-        stateLock.lock()
-        let bridge = self.bridge
-        stateLock.unlock()
-        bridge?.cacheSet(key: keyText, value: Data(valueText.utf8), ttl: ttl)
+        currentBridge()?.cacheSet(key: keyText, value: Data(valueText.utf8), ttl: ttl)
         return meri_js_undefined()
     }
 

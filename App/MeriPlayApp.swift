@@ -50,6 +50,15 @@ final class AppModel: ObservableObject {
 
     func mutateStore(_ block: (SourceStore) -> Void) {
         block(sourceStore)
+        // 当前源被停用/删除时自动切到下一个已启用源，避免首页停留在已停用源
+        if let id = activeModuleID {
+            let current = sourceStore.module(id: id)
+            if current == nil || current?.enabled == false || current?.available == false {
+                activeModuleID = sourceStore.all()
+                    .first(where: { $0.enabled && $0.available && $0.origin != .local })?.id
+                UserDefaults.standard.set(activeModuleID, forKey: "meriplay.activeModuleID")
+            }
+        }
         storeRevision += 1
     }
 
@@ -101,8 +110,12 @@ final class AppModel: ObservableObject {
             extraHeaders: [:]
         ))
 
-        // 默认激活第一个可用源
-        activeModuleID = sourceStore.all().first(where: { $0.enabled && $0.origin != .local })?.id
+        // 当前源持久化恢复：启用 GuoApp 后闪退/重启不应又跳回第一个 FongMi 订阅，
+        // 否则用户会以为已启用的模块在前端不存在。失效时回退第一个已启用源。
+        let savedActiveID = UserDefaults.standard.string(forKey: "meriplay.activeModuleID")
+        let enabledModules = sourceStore.all().filter { $0.enabled && $0.available && $0.origin != .local }
+        activeModuleID = enabledModules.first(where: { $0.id == savedActiveID })?.id
+            ?? enabledModules.first?.id
     }
 
     func acceptTerms() {
@@ -137,6 +150,7 @@ final class AppModel: ObservableObject {
             return
         }
         activeModuleID = module.id
+        UserDefaults.standard.set(module.id, forKey: "meriplay.activeModuleID")
         showSourceCenter = false
         showToast("已切换：\(module.name)")
     }

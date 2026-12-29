@@ -83,7 +83,11 @@ public final class DLNADiscoverer: @unchecked Sendable {
     }
 
     private static func ssdpSearch(timeout: TimeInterval) -> [URL] {
+        #if canImport(Glibc)
         let fd = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), 0)
+        #else
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        #endif
         guard fd >= 0 else { return [] }
         defer { close(fd) }
 

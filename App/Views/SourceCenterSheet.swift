@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import MeriCore
 
 /// 站源中心 Sheet（S-04）：四类来源分组、组合筛选、启停、数量统计与导入入口。
@@ -221,7 +222,7 @@ struct DomainListSheet: View {
 
 // MARK: - 导入页（紫色 GuoApp / 蓝色 FongMi / 青色 BT）
 
-/// GuoApp 模块导入（S-02）：粘贴 manifest JSON + main.js 内容 → 预检 → 权限审核 → 导入。
+/// GuoApp 模块导入（S-02）：选择 zip / 粘贴 manifest JSON + main.js / URL → 预检 → 权限审核 → 导入。
 struct ImportGuoAppView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) var dismiss
@@ -231,6 +232,8 @@ struct ImportGuoAppView: View {
     @State private var errorText: String?
     @State private var reviewed = false
     @State private var sourceURL: String?
+    @State private var showZipImporter = false
+    @State private var zipName: String?
 
     var body: some View {
         NavigationView {
@@ -238,9 +241,31 @@ struct ImportGuoAppView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     header(color: Theme.color(for: .guoapp),
                            title: "导入 GuoApp 站源模块",
-                           desc: "支持 zip（manifest.json + main.js 完整安装）/ 清单 URL / 扫码。main.js 将在 QuickJS-NG 沙箱（无 JIT、无文件/进程能力）解释执行，网络仅经域名白名单。")
+                           desc: "支持上传 zip（manifest.json + main.js 完整安装）/ 清单 URL / 扫码。main.js 将在 QuickJS-NG 沙箱（无 JIT、无文件/进程能力）解释执行，网络仅经域名白名单。")
 
-                    fieldLabel("manifest.json 内容")
+                    Button {
+                        showZipImporter = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "doc.zipper")
+                            Text(zipName.map { "已选择：\($0)（点击更换）" }
+                                 ?? "上传 GuoApp .zip 文件（自动解出 manifest.json + main.js）")
+                                .font(.system(size: 13, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Theme.color(for: .guoapp).opacity(0.16))
+                        .foregroundColor(Theme.color(for: .guoapp))
+                        .cornerRadius(10)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Theme.color(for: .guoapp).opacity(0.5), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    fieldLabel("manifest.json 内容（或 .zip 下载链接）")
                     CodeTextEditor($manifestText, height: 130, mono: true)
 
                     fieldLabel("main.js 内容（可选：纯配置模块走声明式解析器）")
@@ -300,6 +325,41 @@ struct ImportGuoAppView: View {
                 }
             }
         }
+        .fileImporter(
+            isPresented: $showZipImporter,
+            allowedContentTypes: [.zip, .data],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first { importZipFile(url) }
+            case .failure(let error):
+                errorText = "无法读取文件：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// 从用户选择的 .zip 中解出 manifest.json 与 main.js，填入编辑区并自动预检。
+    func importZipFile(_ url: URL) {
+        errorText = nil
+        preview = nil
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let archive = try ZipArchiveReader.extractGuoAppModule(from: data)
+            guard let manifestString = String(data: archive.manifest, encoding: .utf8) else {
+                throw ZipArchiveError.corruptedEntry(archive.manifestPath)
+            }
+            manifestText = manifestString
+            mainJSText = archive.mainJS.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            sourceURL = nil
+            zipName = url.lastPathComponent
+            precheck()
+        } catch {
+            let reason = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+            errorText = "zip 导入失败：\(reason)"
+        }
     }
 
     func precheck() {
@@ -309,10 +369,29 @@ struct ImportGuoAppView: View {
             do {
                 var manifestBody = manifestText.trimmingCharacters(in: .whitespacesAndNewlines)
                 var jsBody = mainJSText.trimmingCharacters(in: .whitespacesAndNewlines)
-                sourceURL = ImportFetcher.isImportURL(manifestBody) ? manifestBody : nil
+                sourceURL = nil
                 if ImportFetcher.isImportURL(manifestBody) {
-                    manifestBody = try await ImportFetcher.load(manifestBody)
-                    manifestText = manifestBody
+                    let originalURL = manifestBody
+                    let downloaded = try await ImportFetcher.loadData(
+                        originalURL, maxBytes: ImportFetcher.zipMaxBytes)
+                    if ZipArchiveReader.isZip(downloaded) {
+                        let archive = try ZipArchiveReader.extractGuoAppModule(from: downloaded)
+                        guard let manifestString = String(data: archive.manifest, encoding: .utf8) else {
+                            throw ZipArchiveError.corruptedEntry(archive.manifestPath)
+                        }
+                        manifestText = manifestString
+                        mainJSText = archive.mainJS.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                        manifestBody = manifestString.trimmingCharacters(in: .whitespacesAndNewlines)
+                        jsBody = mainJSText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        // zip 地址不能直接当作 main.js 在线更新源
+                        sourceURL = nil
+                        zipName = URL(string: originalURL)?.lastPathComponent
+                    } else {
+                        manifestBody = String(data: downloaded, encoding: .utf8)
+                            ?? String(data: downloaded, encoding: .isoLatin1) ?? ""
+                        manifestText = manifestBody
+                        sourceURL = originalURL
+                    }
                 }
                 if ImportFetcher.isImportURL(jsBody) {
                     jsBody = try await ImportFetcher.load(jsBody)

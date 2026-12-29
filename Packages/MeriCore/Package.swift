@@ -46,7 +46,11 @@ let package = Package(
         .target(
             name: "MeriCore",
             dependencies: ["CQuickJS", "CLibtorrent"],
-            path: "Sources/MeriCore"
+            path: "Sources/MeriCore",
+            linkerSettings: [
+                // GuoApp zip 导入使用系统 zlib 做原始 deflate 解压
+                .linkedLibrary("z")
+            ]
         ),
         .testTarget(
             name: "MeriCoreTests",

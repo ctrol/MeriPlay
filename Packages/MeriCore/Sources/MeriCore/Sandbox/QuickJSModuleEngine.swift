@@ -1,5 +1,88 @@
 import CQuickJS
 import Foundation
+#if canImport(os)
+import os
+#endif
+
+/// 模块引擎关键步骤日志（真机闪退/卡死时在 Console 按 subsystem 过滤定位）
+enum EngineLog {
+    #if canImport(os)
+    static let logger = Logger(subsystem: "com.meriplay.engine", category: "quickjs")
+    static func info(_ message: String) { logger.info("\(message, privacy: .public)") }
+    static func error(_ message: String) { logger.error("\(message, privacy: .public)") }
+    #else
+    static func info(_ message: String) {}
+    static func error(_ message: String) {}
+    #endif
+}
+
+/// JS 执行专用线程：GCD 工作线程栈仅约 512KB（iOS），真实模块的正则解析/
+/// JSON.stringify/PoW 循环递归深度可能冲破原生栈直接 segfault（闪退），
+/// 且 QuickJS 栈上限若大于线程栈也拦不住。故用 8MB 栈的专用串行线程执行
+/// 全部导出调用，JS 栈上限设 4MB 留足原生帧余量。
+final class JSThreadExecutor: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var blocks: [() -> Void] = []
+    private var stopped = false
+    private var thread: Thread?
+
+    func startIfNeeded() {
+        condition.lock()
+        defer { condition.unlock() }
+        guard thread == nil, !stopped else { return }
+        let t = Thread { [self] in runLoop() }
+        t.stackSize = 8 * 1024 * 1024
+        t.name = "meriplay.quickjs"
+        t.qualityOfService = .userInitiated
+        thread = t
+        t.start()
+    }
+
+    var isCurrentThread: Bool {
+        condition.lock(); defer { condition.unlock() }
+        return thread === Thread.current
+    }
+
+    func async(_ block: @escaping () -> Void) {
+        startIfNeeded()
+        condition.lock()
+        if stopped { condition.unlock(); block(); return }
+        blocks.append(block)
+        condition.signal()
+        condition.unlock()
+    }
+
+    /// 同步执行并等待结果（调用方不在 JS 线程时用；已在 JS 线程直接执行防自死锁）
+    func sync<T>(_ block: @escaping () throws -> T) throws -> T {
+        if isCurrentThread { return try block() }
+        let semaphore = DispatchSemaphore(value: 0)
+        var result: Result<T, Error>!
+        async {
+            result = Result { try block() }
+            semaphore.signal()
+        }
+        semaphore.wait()
+        return try result.get()
+    }
+
+    func stop() {
+        condition.lock()
+        stopped = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    private func runLoop() {
+        while true {
+            condition.lock()
+            while blocks.isEmpty && !stopped { condition.wait() }
+            if blocks.isEmpty && stopped { condition.unlock(); return }
+            let block = blocks.removeFirst()
+            condition.unlock()
+            block()
+        }
+    }
+}
 
 /// C 宏不进 Swift 模块，需本地定义（与 quickjs.h 的 #define 保持一致）
 private let jsEvalTypeGlobal: Int32 = 0   // JS_EVAL_TYPE_GLOBAL
@@ -49,7 +132,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     /// 单次导出调用总时长上限（含多次 host.fetch 域名轮换），秒
     var overallCallTimeout: TimeInterval = 90
     private var callDeadlineNanos: UInt64 = 0
-    private let jsQueue = DispatchQueue(label: "meriplay.quickjs.\(UUID().uuidString)")
+    let jsExecutor = JSThreadExecutor()
     private var deadlineNanos: UInt64 = 0
     /// 递归锁：withContext 持锁期间 JS 回调（host.*）会再次进入（同线程可重入）
     private let stateLock = NSRecursiveLock()
@@ -89,6 +172,8 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         let alreadyLoaded = loadedContentHash == contentHash && dialect == .guoappAPI
         loadedLock.unlock()
         if alreadyLoaded { return }
+        EngineLog.info("loadModule start module=\(moduleID)")
+        try jsExecutor.sync { [self] in
         try withContext { ctx in
             // host.* 必须先于模块代码注册（模块顶层可能引用）
             installHostObject(in: ctx)
@@ -98,6 +183,8 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
             try evalRaw("globalThis.__manifest = JSON.parse(\(jsonLiteral(manifestJSON)));", in: ctx)
             isNativeGuoApp = Self.detectNativeGuoApp(manifestJSON: manifestJSON, ctx: ctx, eval: { try evalKeep($0, in: ctx) })
         }
+        }
+        EngineLog.info("loadModule done module=\(moduleID) native=\(isNativeGuoApp)")
         loadedLock.lock()
         loadedContentHash = contentHash
         loadedLock.unlock()
@@ -116,12 +203,14 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
                     stateLock.lock()
                     freeContextLocked()
                     stateLock.unlock()
+                    jsExecutor.stop()
                 }
             }
             return
         }
         defer { stateLock.unlock() }
         freeContextLocked()
+        jsExecutor.stop()
     }
 
     private func freeContextLocked() {
@@ -153,6 +242,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     }
 
     public func catalogPage(category: String, page: Int) async throws -> (list: [MediaItem], hasMore: Bool) {
+        EngineLog.info("catalogPage module=\(moduleID) category=\(category) page=\(page)")
         if dialect == .fongmiSpider {
             return try await spiderCatalog(tid: category, page: page, extend: "{}")
         }
@@ -321,7 +411,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     func runOnJSQueue<T>(_ body: @escaping () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            jsQueue.async {
+            jsExecutor.async {
                 continuation.resume(with: Result { try body() })
             }
         }
@@ -348,7 +438,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         JS_SetMemoryLimit(runtime, limits.memoryLimit)
         // 运行时可能在任意线程创建、之后在 jsQueue 上执行：栈顶基准必须随
         // 执行线程更新（见 evalKeep），否则跨线程栈地址差会被误判为栈溢出。
-        JS_SetMaxStackSize(runtime, 1024 * 1024)
+        JS_SetMaxStackSize(runtime, 4 * 1024 * 1024)
         // 中断钩子：检查超时deadline；opaque = engine 指针
         let opaque = Unmanaged.passUnretained(self).toOpaque()
         JS_SetInterruptHandler(runtime, { _, opaque in

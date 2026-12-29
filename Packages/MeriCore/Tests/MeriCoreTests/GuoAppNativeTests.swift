@@ -362,4 +362,63 @@ final class GuoAppNativeTests: XCTestCase {
         XCTAssertEqual(cats.first?.id, "v")
         XCTAssertEqual(cats.first?.name, "undefined")
     }
+
+    /// JS 深递归应在专用大栈线程上被 QuickJS 栈上限拦成异常，而不是冲破
+    /// GCD 工作线程原生栈 segfault（切换 GuoApp 闪退嫌疑之一）。
+    func testDeepRecursionThrowsInsteadOfCrashing() async throws {
+        let engine = QuickJSEngine(moduleID: "demo.recursion")
+        let bridge = SlowHostBridge()
+        bridge.delay = 0
+        engine.installBridge(bridge)
+        try engine.loadModule(mainJS: """
+        function dive(n) { return dive(n + 1) + 1; }
+        module.exports = {
+          categories: function () { dive(0); return []; },
+          catalogPage: function (page, category) { return { items: [], hasMore: false }; }
+        };
+        """, manifestJSON: #"{"id":"demo.recursion","runtime":"js","api":1,"hosts":["www.example.local"]}"#)
+        do {
+            _ = try await engine.categories()
+            XCTFail("深递归应抛错")
+        } catch {
+            // 抛错即通过（进程未崩）
+        }
+        // 引擎仍可用
+        let (list, _) = try await engine.catalogPage(category: "1", page: 1)
+        XCTAssertEqual(list.count, 0)
+    }
+
+    /// bridge 按模块复用：host.cacheSet 的 PoW/域名缓存跨 engine(for:) 保留，
+    /// 否则每次 reload 都全量域名轮换 + 重解 PoW。
+    func testBridgeCacheSurvivesEngineRecreation() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bridge-reuse-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modulesRoot = root.appendingPathComponent("modules", isDirectory: true)
+        let installer = ManifestInstaller(modulesRoot: modulesRoot)
+        let mainJS = """
+        module.exports = {
+          categories: function () {
+            var v = host.cacheGet("powCookie");
+            if (!v) { host.cacheSet("powCookie", "solved", 600000); v = "set-now"; }
+            return [{id: "1", name: String(v)}];
+          },
+          catalogPage: function (page, category) { return { items: [], hasMore: false }; }
+        };
+        """
+        let module = try installer.installGuoApp(
+            manifestData: libvioManifest.data(using: .utf8)!,
+            mainJS: Data(mainJS.utf8))
+        let factory = ModuleEngineFactory(
+            network: WhitelistNetworkClient(),
+            modulesRoot: modulesRoot,
+            bridgeRoot: root.appendingPathComponent("bridges", isDirectory: true))
+        let first = try factory.engine(for: module)
+        let cats1 = try await first.categories()
+        XCTAssertEqual(cats1.first?.name, "set-now")
+        // 模拟首页再次 reload：重新 engine(for:) 后缓存仍在
+        let second = try factory.engine(for: module)
+        let cats2 = try await second.categories()
+        XCTAssertEqual(cats2.first?.name, "solved")
+    }
 }

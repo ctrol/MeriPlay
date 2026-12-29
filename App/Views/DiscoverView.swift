@@ -16,6 +16,12 @@ struct DiscoverView: View {
     /// reload 代次：启用模块会同时触发 storeRevision 与 activeModuleID 两次 reload，
     /// 只认最新一代，避免双份引擎加载互相等锁、旧结果覆盖新结果。
     @State private var reloadGeneration = 0
+    /// 正在执行的 reload 标识（模块+分类）：切换源会连触发多次 reload
+    ///（activeModuleID/selectedSiteKey/categoryIndex/onAppear），同标识直接
+    /// 合并，避免多份 catalogPage 在 JS 线程排队各跑一遍域名轮换。
+    @State private var inFlightReloadKey: String?
+    @State private var isLoading = false
+    @State private var loadError: String?
     @State private var resumeTarget: ResumePlayTarget?
 
     struct ResumePlayTarget: Identifiable {
@@ -41,6 +47,33 @@ struct DiscoverView: View {
                 sourceCapsule
                 if isFongmiModule { siteCapsule }
                 categoryTabs
+                if isLoading {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("正在加载\(model.activeModule.map { "「\($0.name)」" } ?? "")…域名轮换可能需要数十秒")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.vertical, 8)
+                }
+                if let loadError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .foregroundColor(.orange)
+                        Text(loadError)
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("重试") { reload(force: true) }
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Theme.cardBG)
+                    .cornerRadius(10)
+                    .padding(.horizontal, 14)
+                }
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 14) {
                         if let continued = model.playbackStore.continueWatching(limit: 1).first,
@@ -104,10 +137,15 @@ struct DiscoverView: View {
         }
     }
 
-    func reload() {
+    func reload(force: Bool = false) {
+        guard let module = model.activeModule else { items = []; return }
+        let key = "\(module.id)#\(categoryIndex)#\(selectedSiteKey ?? "")"
+        if !force, inFlightReloadKey == key { return }
         reloadGeneration += 1
         let generation = reloadGeneration
-        guard let module = model.activeModule else { items = []; return }
+        inFlightReloadKey = key
+        isLoading = true
+        loadError = nil
         if isFongmiModule {
             reloadFongmi(module, generation: generation)
             return
@@ -115,9 +153,10 @@ struct DiscoverView: View {
         items = []
         let factory = model.engineFactory
         let categoryIndex = self.categoryIndex
-        // 引擎创建（含 loadModule）与模块执行都离开主线程：
-        // 真实模块 catalogPage 会多次 host.fetch 域名轮换，堵主线程会被系统杀。
-        Task {
+        // 引擎创建（含 loadModule）与模块执行都离开主线程（detached，
+        // 不继承 MainActor）：真实模块 catalogPage 会多次 host.fetch
+        // 域名轮换，堵主线程会被系统杀。
+        Task.detached(priority: .userInitiated) {
             do {
                 let engine = try factory.engine(for: module)
                 let categories = try await engine.categories()
@@ -127,6 +166,8 @@ struct DiscoverView: View {
                     category: category?.id ?? "", page: 1)
                 await MainActor.run {
                     guard generation == reloadGeneration else { return }
+                    inFlightReloadKey = nil
+                    isLoading = false
                     moduleCategories = categories
                     items = list
                     syncFollowRemarks(list)
@@ -135,13 +176,17 @@ struct DiscoverView: View {
             } catch ModuleEngineFactory.EngineError.builtinModule, ModuleEngineFactory.EngineError.unsupported(_) {
                 await MainActor.run {
                     guard generation == reloadGeneration else { return }
+                    inFlightReloadKey = nil
+                    isLoading = false
                     items = placeholderItems(module)
                 }
             } catch {
                 await MainActor.run {
                     guard generation == reloadGeneration else { return }
-                    items = placeholderItems(module)
-                    model.showToast("模块加载失败：\((error as? LocalizedError)?.errorDescription ?? "未知错误")")
+                    inFlightReloadKey = nil
+                    isLoading = false
+                    items = []
+                    loadError = "「\(module.name)」加载失败：\((error as? LocalizedError)?.errorDescription ?? "未知错误")"
                 }
             }
         }
@@ -158,13 +203,15 @@ struct DiscoverView: View {
     func reloadFongmi(_ module: SourceModule, generation: Int) {
         let enabled = (module.sites ?? []).filter { $0.enabled }
         guard let site = enabled.first(where: { $0.key == selectedSiteKey }) ?? enabled.first else {
+            inFlightReloadKey = nil
+            isLoading = false
             items = placeholderItems(module)
             return
         }
         if selectedSiteKey != site.key { selectedSiteKey = site.key }
         let factory = model.engineFactory
         let categoryIndex = self.categoryIndex
-        Task {
+        Task.detached(priority: .userInitiated) {
             do {
                 let engine = try await factory.fongmiEngine(for: module, siteKey: site.key)
                 let categories = try await engine.categories()
@@ -172,6 +219,8 @@ struct DiscoverView: View {
                 let (list, _) = try await engine.catalogPage(category: category?.id ?? "", page: 1)
                 await MainActor.run {
                     guard generation == reloadGeneration else { return }
+                    inFlightReloadKey = nil
+                    isLoading = false
                     fongmiCategories = categories
                     items = list
                     syncFollowRemarks(list)
@@ -180,14 +229,18 @@ struct DiscoverView: View {
             } catch ModuleEngineFactory.EngineError.bridgeNotConfigured(_) {
                 await MainActor.run {
                     guard generation == reloadGeneration else { return }
+                    inFlightReloadKey = nil
+                    isLoading = false
                     items = placeholderItems(module)
                     model.showToast("「\(site.name)」为 JAR 站点：请在「我的 → 云桥」配置自部署服务")
                 }
             } catch {
                 await MainActor.run {
                     guard generation == reloadGeneration else { return }
-                    items = placeholderItems(module)
-                    model.showToast("站点加载失败：\((error as? LocalizedError)?.errorDescription ?? "未知错误")")
+                    inFlightReloadKey = nil
+                    isLoading = false
+                    items = []
+                    loadError = "「\(site.name)」加载失败：\((error as? LocalizedError)?.errorDescription ?? "未知错误")"
                 }
             }
         }

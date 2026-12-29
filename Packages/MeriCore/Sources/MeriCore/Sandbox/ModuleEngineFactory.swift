@@ -13,6 +13,21 @@ public final class ModuleEngineFactory: @unchecked Sendable {
     public var cloudBridgeConfig: CloudBridgeConfig?
     /// FongMi 订阅来源模块 → 站点 key 的蜘蛛缓存根目录
     var spiderCacheRoot: URL { bridgeRoot.appendingPathComponent("spiders", isDirectory: true) }
+    /// bridge 按模块复用：host.cacheSet 的 PoW Cookie / 域名缓存都在 bridge 里，
+    /// 每次 engine(for:) 新建 bridge 会把缓存清零，真实模块每次 reload 都要
+    /// 全量域名轮换 + 重新解 PoW（慢且易超时），并发 reload 还会中途换桥。
+    private let bridgeLock = NSLock()
+    private var bridges: [String: DefaultHostBridge] = [:]
+
+    func bridge(sourceID: String, hosts: [String]) -> DefaultHostBridge {
+        bridgeLock.lock()
+        defer { bridgeLock.unlock() }
+        if let existing = bridges[sourceID] { return existing }
+        let created = DefaultHostBridge(
+            sourceID: sourceID, hosts: hosts, network: network, storageRoot: bridgeRoot)
+        bridges[sourceID] = created
+        return created
+    }
 
     public init(network: WhitelistNetworkClient, modulesRoot: URL, bridgeRoot: URL,
                 cloudBridgeConfig: CloudBridgeConfig? = nil) {
@@ -128,12 +143,7 @@ public final class ModuleEngineFactory: @unchecked Sendable {
         let apiHost = URL(string: site.api)?.host
         let extHost = site.ext.flatMap { URL(string: $0)?.host }
         let bridgeHosts = [apiHost, extHost].compactMap { $0 }
-        let bridge = DefaultHostBridge(
-            sourceID: poolModuleID,
-            hosts: Array(Set(bridgeHosts)),
-            network: network,
-            storageRoot: bridgeRoot
-        )
+        let bridge = bridge(sourceID: poolModuleID, hosts: Array(Set(bridgeHosts)))
         let runtime = try QuickJSContextPool.shared.acquire(moduleID: poolModuleID) { id in
             QuickJSEngine(moduleID: id)
         }
@@ -203,12 +213,7 @@ public final class ModuleEngineFactory: @unchecked Sendable {
             throw SandboxError.scriptFailure("manifest.json / main.js 非 UTF-8")
         }
 
-        let bridge = DefaultHostBridge(
-            sourceID: module.id,
-            hosts: module.hosts,
-            network: network,
-            storageRoot: bridgeRoot
-        )
+        let bridge = bridge(sourceID: module.id, hosts: module.hosts)
         // 上下文池：≤6 个上下文 FIFO，同模块复用（QuickJSContextPool.shared）
         let runtime = try QuickJSContextPool.shared.acquire(moduleID: module.id) { id in
             QuickJSEngine(moduleID: id)

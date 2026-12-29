@@ -113,16 +113,17 @@ final class ZipArchiveTests: XCTestCase {
             return Data()
         }
         defer { _ = deflateEnd(&stream) }
-        var out = [UInt8](repeating: 0, count: data.count + 1024)
-        return try data.withUnsafeBytes { rawIn in
-            try out.withUnsafeMutableBytes { rawOut in
+        let outCapacity = data.count + 1024
+        var out = [UInt8](repeating: 0, count: outCapacity)
+        return data.withUnsafeBytes { rawIn in
+            out.withUnsafeMutableBytes { rawOut in
                 stream.next_in = UnsafeMutablePointer(mutating: rawIn.baseAddress!.assumingMemoryBound(to: Bytef.self))
                 stream.avail_in = uInt(data.count)
                 stream.next_out = rawOut.baseAddress!.assumingMemoryBound(to: Bytef.self)
-                stream.avail_out = uInt(out.count)
+                stream.avail_out = uInt(outCapacity)
                 let status = deflate(&stream, Z_FINISH)
                 XCTAssertEqual(status, Z_STREAM_END)
-                let count = out.count - Int(stream.avail_out)
+                let count = outCapacity - Int(stream.avail_out)
                 let base = rawOut.baseAddress!.assumingMemoryBound(to: UInt8.self)
                 return Data(UnsafeBufferPointer(start: base, count: count))
             }

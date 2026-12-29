@@ -280,7 +280,8 @@ struct LiveView: View {
         cacheDir().appendingPathComponent("\(key).txt")
     }
 
-    static func parseLiveText(_ text: String, prefix: String) -> [LiveGroup] {
+    /// 纯文本解析，不访问任何 UI 状态；声明 nonisolated 以便在并发子任务中直接调用
+    nonisolated static func parseLiveText(_ text: String, prefix: String) -> [LiveGroup] {
         let parsed = LiveTextParser.isM3U(text) ? LiveTextParser.parseM3U(text) : LiveTextParser.parseTXT(text)
         return parsed.map { group in
             let channels = group.channels.map { ch -> Channel in

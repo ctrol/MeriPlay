@@ -123,7 +123,7 @@ final class MediaExportManager: ObservableObject {
     }
 
     func cancel(_ item: DownloadItem) {
-        sessions[item.id]?.cancel()
+        sessions[item.id]?.cancelExport()
         timers[item.id]?.invalidate()
         timers.removeValue(forKey: item.id)
         sessions.removeValue(forKey: item.id)

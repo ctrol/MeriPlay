@@ -198,7 +198,7 @@ struct LiveView: View {
     func linePicker(_ channel: Channel) -> some View {
         List {
             Section(channel.name) {
-                ForEach(channel.urls) { line in
+                ForEach(Array(channel.urls.enumerated()), id: \.offset) { _, line in
                     Button {
                         activeChannel = nil
                         playing = LivePlayTarget(
@@ -325,7 +325,7 @@ struct LiveView: View {
             let cacheRoot = self.cacheDir()
             for batch in stride(from: 0, to: tasks.count, by: 4)
                 .map({ Array(tasks[$0..<min($0 + 4, tasks.count)]) }) {
-                let parts = await withTaskGroup(of: (LiveGroup?, String).self) { group in
+                let parts = await withTaskGroup(of: ([LiveGroup], String).self) { group in
                     for task in batch {
                         group.addTask {
                             let whitelist = HostsWhitelist(hosts: task.hosts)
@@ -344,16 +344,16 @@ struct LiveView: View {
                                 if let cached = try? String(contentsOf: file, encoding: .utf8) {
                                     return (LiveView.parseLiveText(cached, prefix: task.cacheKey), "缓存")
                                 }
-                                return (nil, "[\(task.name)] \((error as? LocalizedError)?.errorDescription ?? "拉取失败")")
+                                return ([], "[\(task.name)] \((error as? LocalizedError)?.errorDescription ?? "拉取失败")")
                             }
                         }
                     }
-                    var out: [(LiveGroup?, String)] = []
+                    var out: [([LiveGroup], String)] = []
                     for await part in group { out.append(part) }
                     return out
                 }
-                for (item, message) in parts {
-                    if let item { collected.append(contentsOf: item) }
+                for (items, message) in parts {
+                    collected.append(contentsOf: items)
                     if !message.isEmpty { failures.append(message) }
                 }
             }
@@ -476,7 +476,7 @@ struct FollowView: View {
     func followRow(_ entry: FollowEntry) -> some View {
         let item = MediaItem(
             sourceId: entry.sourceId, originId: entry.originId,
-            title: entry.title, remark: entry.remark, coverURL: entry.coverURL)
+            title: entry.title, cover: entry.coverURL, remark: entry.remark)
         HStack(spacing: 10) {
             if let module = model.sourceStore.module(id: entry.sourceId) {
                 NavigationLink {

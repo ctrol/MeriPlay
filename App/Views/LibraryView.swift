@@ -17,6 +17,9 @@ struct LibraryView: View {
     @State private var downloadTitle = ""
     @State private var shareURL: ShareURL?
     @State private var refreshTimer: Timer?
+    @State private var dhtNodes = 0
+    @State private var trackerTaskID: String?
+    @State private var trackerInput = ""
 
     struct StreamTarget: Identifiable {
         let id = UUID()
@@ -114,6 +117,7 @@ struct LibraryView: View {
 
     func refreshTaskList() {
         tasks = model.btEngine.allTasks()
+        dhtNodes = (model.btEngine as? LibtorrentEngine)?.dhtNodeCount() ?? 0
     }
 
     // MARK: - 观看记录（U-02）
@@ -417,7 +421,7 @@ struct LibraryView: View {
                                 .font(.system(size: 14, weight: .medium))
                                 .lineLimit(1)
                             Spacer()
-                            Text(task.state.rawValue)
+                            Text(stateLabel(task))
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
                         }
@@ -434,13 +438,27 @@ struct LibraryView: View {
                         }
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
-                        HStack(spacing: 16) {
+                        if task.state == .checking && task.peers == 0 {
+                            Text("DHT 节点 \(dhtNodes) · 正在寻找对等节点；若长时间无速度，可添加自有 Tracker")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                        }
+                        HStack(spacing: 14) {
                             Button {
                                 streamTask(task)
                             } label: {
                                 Label("边下边播", systemImage: "play.circle")
                                     .font(.system(size: 12))
                                     .foregroundColor(Theme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                trackerTaskID = task.id
+                                trackerInput = ""
+                            } label: {
+                                Label("添加 Tracker", systemImage: "plus.circle")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(Theme.color(for: .bt))
                             }
                             .buttonStyle(.plain)
                             Spacer()
@@ -459,6 +477,43 @@ struct LibraryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .alert("添加 Tracker（自有或已授权）", isPresented: Binding(
+            get: { trackerTaskID != nil },
+            set: { if !$0 { trackerTaskID = nil } }
+        )) {
+            TextField("http(s):// 或 udp://tracker 地址", text: $trackerInput)
+            Button("添加") { submitTracker() }
+            Button("取消", role: .cancel) { trackerTaskID = nil }
+        } message: {
+            Text("App 不内置任何公开 Tracker；仅追加你提供的地址用于发现对等节点。")
+        }
+    }
+
+    func stateLabel(_ task: TorrentTask) -> String {
+        switch task.state {
+        case .checking: return task.files.isEmpty ? "获取元数据中" : "校验中"
+        case .downloading: return "下载中"
+        case .seeding, .completed: return "已完成"
+        case .paused: return "已暂停"
+        case .error: return "出错"
+        }
+    }
+
+    func submitTracker() {
+        guard let taskID = trackerTaskID else { return }
+        defer { trackerTaskID = nil }
+        guard let engine = model.btEngine as? LibtorrentEngine else {
+            model.showToast("BT 引擎未运行，无法添加 Tracker")
+            return
+        }
+        let url = trackerInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { return }
+        do {
+            try engine.addTracker(taskID: taskID, url: url)
+            model.showToast("已追加 Tracker 并重新请求 peer")
+        } catch {
+            model.showToast((error as? LocalizedError)?.errorDescription ?? "Tracker 添加失败")
+        }
     }
 
     var magnetSheet: some View {
@@ -479,7 +534,7 @@ struct LibraryView: View {
                         .foregroundColor(.orange)
                 }
                 if model.btEngineDegraded {
-                    Label("BT 引擎初始化失败，当前为占位模式（任务仅入列不传输）",
+                    Label("BT 引擎初始化失败，当前为占位模式（任务仅入列不传输）：\(model.btEngineInitError ?? "未知原因")",
                           systemImage: "exclamationmark.triangle")
                         .font(.system(size: 12))
                         .foregroundColor(.orange)

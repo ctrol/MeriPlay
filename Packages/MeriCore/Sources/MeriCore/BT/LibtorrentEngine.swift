@@ -112,6 +112,23 @@ public final class LibtorrentEngine: TorrentEngine, @unchecked Sendable {
         }
     }
 
+    /// 追加用户提供的 Tracker（不内置任何公开 Tracker），用于 DHT 不通时加速发现 peer。
+    public func addTracker(taskID: String, url: String) throws {
+        try withStateLock {
+            guard let index = taskIDToIndex[taskID] else { throw TorrentError.taskNotFound(taskID) }
+            var err = [CChar](repeating: 0, count: 512)
+            let rc = url.withCString { mt_add_tracker(session, index, $0, &err, 512) }
+            guard rc >= 0 else {
+                throw TorrentError.addFailed(String(cString: err))
+            }
+        }
+    }
+
+    /// DHT 路由表节点数（0 表示 DHT 尚未连通）。
+    public func dhtNodeCount() -> Int {
+        Int(mt_session_dht_nodes(session))
+    }
+
     public func pause(taskID: String) throws {
         try withStateLock {
             guard let index = taskIDToIndex[taskID] else { throw TorrentError.taskNotFound(taskID) }
@@ -240,19 +257,22 @@ public final class LibtorrentEngine: TorrentEngine, @unchecked Sendable {
             selectedFiles: Set(files.filter { $0.isVideo }.map { $0.id }),
             progress: entry.progress,
             downloadRate: entry.download_rate,
-            uploadRate: 0,
+            uploadRate: entry.upload_rate,
             peers: Int(entry.num_peers),
             state: state
         )
     }
 
     private func buildMagnetURI(_ magnet: MagnetParser.Magnet) -> String {
+        // .urlQueryAllowed 包含 & 与 =，直接编码 tracker 会将其查询参数截断，
+        // 导致带 passkey 的 tracker 认证失败、磁力任务 0 连接。
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+;"))
         var uri = "magnet:?xt=urn:btih:\(magnet.infoHash)"
         if let name = magnet.displayName {
-            uri += "&dn=\(name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name)"
+            uri += "&dn=\(name.addingPercentEncoding(withAllowedCharacters: allowed) ?? name)"
         }
         for tracker in magnet.trackers {
-            uri += "&tr=\(tracker.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? tracker)"
+            uri += "&tr=\(tracker.addingPercentEncoding(withAllowedCharacters: allowed) ?? tracker)"
         }
         return uri
     }

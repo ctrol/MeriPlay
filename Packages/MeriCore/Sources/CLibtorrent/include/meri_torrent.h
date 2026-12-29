@@ -25,6 +25,7 @@ typedef struct {
     int64_t total_wanted;      // 选中文件总大小
     int64_t total_wanted_done; // 已下载
     int64_t download_rate;     // bytes/s（payload）
+    int64_t upload_rate;       // bytes/s（payload）
     int32_t num_peers;
     int32_t num_seeds;
     int has_metadata;          // 1 = 元数据已就绪（可取文件列表）
@@ -47,6 +48,9 @@ typedef struct {
 mt_session* mt_session_create(const char* save_path, char* err, int err_len);
 
 void mt_session_destroy(mt_session* s);
+
+/// DHT 路由表节点数（0 表示 DHT 未连通，可用于诊断元数据获取慢）。
+int32_t mt_session_dht_nodes(mt_session* s);
 
 // MARK: - 任务
 
@@ -83,6 +87,11 @@ int64_t mt_read_file(mt_session* s, int32_t task_index, int32_t file_index,
                      int64_t offset, uint8_t* buf, int64_t len);
 
 // MARK: - 任务控制
+
+/// 为任务追加用户提供的 Tracker（不内置任何公开 Tracker）。
+/// 返回 0 成功，<0 失败（err 填充原因）。
+int32_t mt_add_tracker(mt_session* s, int32_t task_index, const char* tracker_url,
+                       char* err, int err_len);
 
 void mt_pause(mt_session* s, int32_t task_index);
 void mt_resume(mt_session* s, int32_t task_index);

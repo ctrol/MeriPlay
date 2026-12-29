@@ -69,6 +69,19 @@ final class LibtorrentEngineTests: XCTestCase {
         }
     }
 
+    func testAddTrackerValidatesURL() async throws {
+        let engine = try makeEngine(name: "tracker")
+        let magnet = MagnetParser.Magnet(
+            infoHash: "1234567890abcdef1234567890abcdef12345678",
+            displayName: nil, trackers: [], isBase32: false
+        )
+        let task = try await engine.add(magnet: magnet, name: nil)
+        XCTAssertThrowsError(try engine.addTracker(taskID: task.id, url: "ftp://invalid/announce"))
+        try engine.addTracker(taskID: task.id, url: "http://127.0.0.1:1/announce")
+        _ = engine.dhtNodeCount()
+        try engine.remove(taskID: task.id)
+    }
+
     func testInvalidTorrentFileRejected() throws {
         let engine = try makeEngine(name: "badfile")
         let garbage = Data("not-a-torrent".utf8)

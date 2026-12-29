@@ -6,12 +6,17 @@ struct DiagnosticsView: View {
     @EnvironmentObject var model: AppModel
     @State private var entries: [InterceptionLog.Entry] = []
     @State private var shareReport: ShareURL?
+    @State private var dhtNodes = 0
 
     var body: some View {
         List {
             Section("引擎与能力状态") {
                 LabeledRow(label: "QuickJS 沙箱", value: "CQuickJS v0.19.0 · 已静态链接")
                 LabeledRow(label: "libtorrent", value: model.btEngineDegraded ? "降级占位（初始化失败）" : "v2.0.16 · 运行中")
+                if let initError = model.btEngineInitError {
+                    LabeledRow(label: "BT 初始化错误", value: initError)
+                }
+                LabeledRow(label: "DHT 路由节点", value: model.btEngineDegraded ? "不可用" : "\(dhtNodes) 个")
                 LabeledRow(label: "本地流服务", value: model.streamServer != nil ? "127.0.0.1 Range 就绪" : "不可用")
                 LabeledRow(label: "MobileVLCKit", value: vlcStatus)
                 LabeledRow(label: "云桥", value: model.settings.cloudBridge == nil ? "未配置" : "已配置")
@@ -73,7 +78,10 @@ struct DiagnosticsView: View {
         }
         .navigationTitle("诊断台")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { entries = model.network.log.snapshot() }
+        .onAppear {
+            entries = model.network.log.snapshot()
+            dhtNodes = (model.btEngine as? LibtorrentEngine)?.dhtNodeCount() ?? 0
+        }
         .sheet(item: $shareReport) { target in
             ShareSheet(items: [target.url])
         }
@@ -97,6 +105,8 @@ struct DiagnosticsView: View {
             "导出时间：\(Date())",
             "严格白名单：\(model.settings.strictWhitelist)",
             "BT 引擎：\(model.btEngineDegraded ? "降级" : "运行中")",
+            "DHT 路由节点：\(dhtNodes)",
+            "BT 初始化错误：\(model.btEngineInitError ?? "无")",
             "云桥：\(model.settings.cloudBridge == nil ? "未配置" : "已配置")",
             "已安装模块：\(model.sourceStore.all().count)",
             "观看记录：\(model.playbackStore.allHistory().count)",

@@ -65,6 +65,7 @@ struct RootTabView: View {
 /// 6 项等宽底栏，自动适配 Home Indicator 安全区。
 private struct MeriBottomBar: View {
     @Binding var selection: Int
+    @Environment(\.colorScheme) private var colorScheme
 
     private let items: [(title: String, icon: String)] = [
         ("发现", "square.grid.2x2"),
@@ -79,6 +80,13 @@ private struct MeriBottomBar: View {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first?.windows.first?.safeAreaInsets.bottom ?? 0
+    }
+
+    /// 浅色底栏需更深的选择色以保证对比度；深色底栏沿用品牌绿。
+    private var selectedTint: Color {
+        colorScheme == .dark
+            ? Theme.accent
+            : Color(red: 0x3F / 255, green: 0x6E / 255, blue: 0x18 / 255)
     }
 
     var body: some View {
@@ -105,7 +113,7 @@ private struct MeriBottomBar: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundColor(selection == index ? Theme.accent : .secondary)
+                    .foregroundColor(selection == index ? selectedTint : Color(.secondaryLabel))
                     .accessibilityLabel(item.title)
                     .accessibilityAddTraits(selection == index ? [.isSelected] : [])
                 }
@@ -114,6 +122,7 @@ private struct MeriBottomBar: View {
             // Home Indicator 区域沿用底栏背景，不压缩 6 个菜单项的可点区域
             Color.clear.frame(height: bottomInset)
         }
-        .background(Theme.darkCard.ignoresSafeArea(edges: .bottom))
+        // 语义背景随系统浅/深色模式自适应，避免「深色底栏 + 深色文字」导致菜单不可读
+        .background(Color(.secondarySystemGroupedBackground).ignoresSafeArea(edges: .bottom))
     }
 }

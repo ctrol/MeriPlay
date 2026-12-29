@@ -16,6 +16,8 @@ final class AppModel: ObservableObject {
     /// 本地流服务（127.0.0.1 byte-range 边下边播）
     let streamServer: POSIXStreamServer?
     @Published var btEngineDegraded = false
+    /// libtorrent 初始化失败的具体原因（诊断台展示，避免 try? 静默吞错）
+    @Published var btEngineInitError: String?
 
     /// 观看历史 / 继续观看 / 追剧（M4-1、M4-3）
     let playbackStore: PlaybackStore
@@ -36,6 +38,8 @@ final class AppModel: ObservableObject {
     @Published var termsAccepted: Bool
     /// 站源中心 Sheet
     @Published var showSourceCenter = false
+    /// GuoApp zip 文档选择器回调（由 UIKit UIDocumentPicker 回传可读副本）
+    @Published var pickedZipURL: URL?
     /// 当前激活源（发现页顶部胶囊）
     @Published var activeModuleID: String?
     @Published var toast: String?
@@ -70,16 +74,18 @@ final class AppModel: ObservableObject {
 
         // BT 引擎（M2-3）：libtorrent session + 127.0.0.1 流服务
         let server = POSIXStreamServer()
-        if let engine = try? LibtorrentEngine(
-            savePath: docs.appendingPathComponent("downloads", isDirectory: true),
-            streamServer: server
-        ) {
-            btEngine = engine
+        do {
+            btEngine = try LibtorrentEngine(
+                savePath: docs.appendingPathComponent("downloads", isDirectory: true),
+                streamServer: server
+            )
             streamServer = server
-        } else {
+            btEngineInitError = nil
+        } catch {
             btEngine = StubTorrentEngine()
             streamServer = nil
             btEngineDegraded = true
+            btEngineInitError = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
         }
 
         // 注意：Swift 要求所有无默认值的存储属性初始化完毕后，才可访问 self 的其他属性；

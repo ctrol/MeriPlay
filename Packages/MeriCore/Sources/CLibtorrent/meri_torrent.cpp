@@ -10,6 +10,8 @@
 #include <libtorrent/file_storage.hpp>
 #include <libtorrent/alert.hpp>
 #include <libtorrent/alert_types.hpp>
+#include <libtorrent/announce_entry.hpp>
+#include <libtorrent/session_status.hpp>
 #include <libtorrent/read_resume_data.hpp>
 #include <libtorrent/magnet_uri.hpp>
 #include <libtorrent/download_priority.hpp>
@@ -110,10 +112,19 @@ mt_session* mt_session_create(const char* save_path, char* err, int err_len) {
         fs::create_directories(safe_copy(save_path, 4096), ec);
         auto* s = new mt_session(safe_copy(save_path, 4096));
         session_params params;
-        // 最小面收窄：默认监听 0.0.0.0:6881；DHT/PeX/LSD 默认开。
-        // alert_mask 只订阅桥接层用到的类别（减少分配）。
+        // 最小面收窄：监听 0.0.0.0:6881；显式开启 DHT/LSD 并配置多组 DHT 引导节点。
+        // 默认仅 dht.libtorrent.org:25401 单个海外节点，在部分网络下无法建立路由表，
+        // 导致磁力任务长期停留在元数据阶段（0 连接 / 0 KB/s）。
+        // 注意：DHT 引导节点是 BT 协议基础设施，非公开磁力站或 Tracker。
+        params.settings.set_bool(settings_pack::enable_dht, true);
+        params.settings.set_bool(settings_pack::enable_lsd, true);
+        params.settings.set_str(settings_pack::dht_bootstrap_nodes,
+            "dht.libtorrent.org:25401,router.bittorrent.com:6881,"
+            "dht.transmissionbt.com:6881,router.utorrent.com:6881,"
+            "dht.libtorrent.org:6881");
         params.settings.set_int(settings_pack::alert_mask,
-            alert_category::error | alert_category::storage | alert_category::status);
+            alert_category::error | alert_category::storage |
+            alert_category::status | alert_category::dht);
         params.settings.set_int(settings_pack::active_downloads, 3);
         params.settings.set_int(settings_pack::active_seeds, 3);
         params.settings.set_int(settings_pack::active_limit, 6);
@@ -126,6 +137,18 @@ mt_session* mt_session_create(const char* save_path, char* err, int err_len) {
         set_err(err, err_len, std::string("session 创建失败：") + e.what());
         return nullptr;
     }
+}
+
+int32_t mt_session_dht_nodes(mt_session* s) {
+    if (!s || !s->session) return 0;
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    return static_cast<int32_t>(s->session->status().dht_nodes);
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 }
 
 void mt_session_destroy(mt_session* s) {
@@ -215,6 +238,7 @@ int mt_poll_status(mt_session* s, mt_task_status* out, int max_tasks) {
             dst.total_wanted = ts.total_wanted;
             dst.total_wanted_done = ts.total_wanted_done;
             dst.download_rate = ts.download_payload_rate;
+            dst.upload_rate = ts.upload_payload_rate;
             dst.num_peers = ts.num_peers;
             dst.num_seeds = ts.num_seeds;
             dst.has_metadata = ts.has_metadata ? 1 : 0;
@@ -351,6 +375,31 @@ int64_t mt_read_file(mt_session* s, int32_t task_index, int32_t file_index,
     if (!in.good()) return -1;
     in.read(reinterpret_cast<char*>(buf), static_cast<std::streamsize>(len));
     return static_cast<int64_t>(in.gcount());
+}
+
+int32_t mt_add_tracker(mt_session* s, int32_t task_index, const char* tracker_url,
+                       char* err, int err_len) {
+    if (!s || !tracker_url) { set_err(err, err_len, "参数为空"); return -1; }
+    const std::string url = safe_copy(tracker_url, 2048);
+    if (url.empty() || (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0
+                        && url.rfind("udp://", 0) != 0 && url.rfind("wss://", 0) != 0)) {
+        set_err(err, err_len, "Tracker 地址需以 http/https/udp/wss 开头");
+        return -1;
+    }
+    try {
+        std::lock_guard<std::mutex> lock(s->mutex);
+        task_state* st = s->find_locked(task_index);
+        if (!st || !st->handle.is_valid()) {
+            set_err(err, err_len, "任务不存在");
+            return -1;
+        }
+        st->handle.add_tracker(announce_entry(url));
+        st->handle.force_reannounce(0);
+        return 0;
+    } catch (const std::exception& e) {
+        set_err(err, err_len, std::string("追加 Tracker 失败：") + e.what());
+        return -1;
+    }
 }
 
 void mt_pause(mt_session* s, int32_t task_index) {

@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import MeriCore
 
 /// 站源中心 Sheet（S-04）：四类来源分组、组合筛选、启停、数量统计与导入入口。
@@ -325,16 +324,21 @@ struct ImportGuoAppView: View {
                 }
             }
         }
-        .fileImporter(
-            isPresented: $showZipImporter,
-            allowedContentTypes: [.zip, .data],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first { importZipFile(url) }
-            case .failure(let error):
-                errorText = "无法读取文件：\(error.localizedDescription)"
+        // 使用 UIKit UIDocumentPicker（asCopy: true），由当前最上层 Sheet 呈现，
+        // 规避 SwiftUI .fileImporter 在嵌套 Sheet 内点选无响应与 security-scope 问题。
+        .sheet(isPresented: $showZipImporter) {
+            ZipDocumentPicker(
+                onPick: { url in
+                    model.pickedZipURL = url
+                    showZipImporter = false
+                },
+                onCancel: { showZipImporter = false }
+            )
+        }
+        .meriOnChange(of: model.pickedZipURL) { url in
+            if let url {
+                model.pickedZipURL = nil
+                importZipFile(url)
             }
         }
     }

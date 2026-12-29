@@ -36,7 +36,7 @@ final class PlaybackStoreTests: XCTestCase {
                                           lineName: "线路1", episodeName: "第1集")
         store.record(entry(id: id, position: 120, duration: 1000))
         XCTAssertEqual(store.allHistory().count, 1)
-        XCTAssertEqual(store.entry(id: id)?.progress, 0.12, accuracy: 0.001)
+        XCTAssertEqual(store.entry(id: id)?.progress ?? -1, 0.12, accuracy: 0.001)
         XCTAssertEqual(store.continueWatching().count, 1)
         XCTAssertEqual(store.continueWatching().first?.playbackHeaders["Referer"],
                        "https://site.example.local/")
@@ -81,6 +81,6 @@ final class PlaybackStoreTests: XCTestCase {
             store.record(entry(id: "h\(i)", position: 10, duration: 100))
         }
         XCTAssertEqual(store.allHistory().count, PlaybackStore.historyLimit)
-        XCTAssertEqual(store.entry(id: "h0"), nil)
+        XCTAssertNil(store.entry(id: "h0"))
     }
 }

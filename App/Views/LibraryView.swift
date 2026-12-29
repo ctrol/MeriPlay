@@ -18,11 +18,6 @@ struct LibraryView: View {
     @State private var shareURL: ShareURL?
     @State private var refreshTimer: Timer?
 
-    struct ShareURL: Identifiable {
-        let id = UUID()
-        let url: URL
-    }
-
     struct StreamTarget: Identifiable {
         let id = UUID()
         let url: URL
@@ -559,6 +554,12 @@ struct LibraryView: View {
         refreshTaskList()
         model.showToast("已移除任务（保留已下载数据）")
     }
+}
+
+/// 文件分享目标（下载页与诊断台共用）
+struct ShareURL: Identifiable {
+    let id = UUID()
+    let url: URL
 }
 
 /// 系统分享面板（U-04：将沙箱导出的 MP4 交给「存储到文件」）

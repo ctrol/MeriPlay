@@ -115,7 +115,7 @@ final class InstallerTests: XCTestCase {
           "type": "bt",
           "adult": false,
           "hosts": ["user-owned.example.net"],
-          "search": {"url": "https://user-owned.example.net/search?q={keyword}", "page": "{page}"},
+          "search": {"url": "https://user-owned.example.net/search?q={keyword}", "page": "&page={page}", "selectors": {"row": ".result", "title": ".title", "magnet": "a@href"}},
           "parser": {"name": "BtRuleParser", "version": 1}
         }
         """

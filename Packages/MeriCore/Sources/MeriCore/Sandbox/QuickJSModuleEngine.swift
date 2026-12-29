@@ -12,12 +12,17 @@ private let jsEvalTypeGlobal: Int32 = 0   // JS_EVAL_TYPE_GLOBAL
 /// - 无 JIT / 无文件 / 无进程（vendored 源码不含 quickjs-libc，能力面天然收窄）
 /// - `host.*` 是唯一宿主出口，网络必经 HostBridgeProtocol（域名白名单在过滤层）
 ///
-/// JS 侧契约（GuoApp api 2 同步版）：
-/// - CommonJS：`module.exports` 暴露 categories / catalogPage / detail / resolveMedia
-/// - `host.get(url)` `host.post(url, body, headers?)` → 字符串
-/// - `host.getJson(url)` → 对象（白名单内 JSON 响应）
-/// - `host.getLocalStorage(key)` / `host.setLocalStorage(key, value)`
-/// - `host.base64Encode(s)` `host.base64Decode(s)` `host.sha256(s)` `host.log(s)`
+/// JS 侧契约（两套并存，loadModule 时按导出函数形参名自动判定）：
+/// - 真实 GuoApp：`catalogPage(page, category)`→{items,hasMore}、
+///   `search(page, query)`→{items,hasMore}、`detail(sourceId)`→{drama,chapters}、
+///   `resolveMedia(task)`→{url,referer}；宿主 `host.fetch({url,headers,timeoutMs})`
+///   →{status,body}、`host.cacheGet/cacheSet(key,value,ttlMs)`、`host.source`、
+///   `host.dramaId(id)`、`host.chapterId(vid,key)`、`host.utf8Decode(s)`。
+/// - MeriPlay 存量：`catalogPage(category, page)`→{list,hasMore}、
+///   `search(keyword, page)`、`detail(id)`→{id,title,episodes}、
+///   `resolveMedia(episodeId)`→{url,headers}；宿主 `host.get/post/getJson`、
+///   `host.getLocalStorage/setLocalStorage`。
+/// - 两套共用：`host.base64Encode/base64Decode/sha256/log`。
 public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngine, @unchecked Sendable {
     public let moduleID: String
     public let limits: SandboxLimits
@@ -26,6 +31,10 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     /// 执行方言（loadSpider 后切换为 .fongmiSpider，见 FongMiSpiderEngine.swift）
     public internal(set) var dialect: EngineDialect = .guoappAPI
+
+    /// true = 真实 GuoApp 契约（catalogPage(page, category) 等），
+    /// false = MeriPlay 存量契约。loadModule 时自动探测。
+    public internal(set) var isNativeGuoApp = false
 
     private var rt: OpaquePointer?
     private var ctx: OpaquePointer?
@@ -66,6 +75,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
             try evalRaw(mainJS, in: ctx)
             try evalRaw("globalThis.__exports = module.exports;", in: ctx)
             try evalRaw("globalThis.__manifest = JSON.parse(\(jsonLiteral(manifestJSON)));", in: ctx)
+            isNativeGuoApp = Self.detectNativeGuoApp(manifestJSON: manifestJSON, ctx: ctx, eval: { try evalKeep($0, in: ctx) })
         }
     }
 
@@ -90,7 +100,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
                 throw SandboxError.invalidExport("categories 应返回 [{id, name}]")
             }
             return list.compactMap { entry -> MediaCategory? in
-                guard let id = entry["id"] as? String,
+                guard let id = (entry["id"] as? String) ?? (entry["id"] as? NSNumber)?.stringValue,
                       let name = entry["name"] as? String else { return nil }
                 return MediaCategory(id: id, name: name)
             }
@@ -102,35 +112,77 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
             return try await spiderCatalog(tid: category, page: page, extend: "{}")
         }
         return try await runOnJSQueue { [self] in
-            let call = "catalogPage(\(jsonLiteral(category)), \(page))"
+            let call = isNativeGuoApp
+                ? "catalogPage(\(page), \(jsonLiteral(category)))"
+                : "catalogPage(\(jsonLiteral(category)), \(page))"
             let object = try callExport(call)
             guard let dict = object as? [String: Any] else {
-                throw SandboxError.invalidExport("catalogPage 应返回 {list, hasMore}")
+                throw SandboxError.invalidExport("catalogPage 应返回 {items/list, hasMore}")
             }
-            let list = (dict["list"] as? [[String: Any]] ?? []).compactMap { entry -> MediaItem? in
-                guard let title = entry["title"] as? String,
-                      let id = (entry["id"] as? String) ?? (entry["id"] as? NSNumber)?.stringValue else { return nil }
-                let cover = (entry["cover"] as? String).flatMap(URL.init(string:))
-                return MediaItem(
-                    sourceId: moduleID, originId: id, title: title, cover: cover,
-                    remark: entry["remark"] as? String
-                )
-            }
+            let entries = (dict["items"] as? [[String: Any]])
+                ?? (dict["list"] as? [[String: Any]]) ?? []
+            let list = entries.compactMap { mediaItem(from: $0) }
             let hasMore = (dict["hasMore"] as? Bool) ?? false
             return (list, hasMore)
         }
+    }
+
+    /// drama/item 对象 → MediaItem。真实 GuoApp 的 id 是 host.dramaId 产物，
+    /// 原始 id 在 sourceId，detail 必须用它回查，故 originId 优先取 sourceId。
+    func mediaItem(from entry: [String: Any]) -> MediaItem? {
+        guard let title = entry["title"] as? String, !title.isEmpty else { return nil }
+        let originID = (entry["sourceId"] as? String)
+            ?? (entry["id"] as? String)
+            ?? (entry["id"] as? NSNumber)?.stringValue
+        guard let originID else { return nil }
+        let cover = (entry["cover"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
+        let remark = (entry["remark"] as? String) ?? (entry["badge"] as? String)
+        let rating = (entry["score"] as? NSNumber)?.doubleValue
+            ?? (entry["score"] as? String).flatMap(Double.init)
+        return MediaItem(
+            sourceId: moduleID, originId: originID, title: title, cover: cover,
+            remark: remark,
+            year: (entry["year"] as? String) ?? (entry["onlineDate"] as? String),
+            rating: rating
+        )
     }
 
     public func detail(id: String) async throws -> MediaDetail {
         if dialect == .fongmiSpider { return try await spiderDetail(id: id) }
         return try await runOnJSQueue { [self] in
             let object = try callExport("detail(\(jsonLiteral(id)))")
-            guard let dict = object as? [String: Any],
-                  let title = dict["title"] as? String else {
-                throw SandboxError.invalidExport("detail 应返回 {id, title, episodes:[{id,name}]}")
+            guard let dict = object as? [String: Any] else {
+                throw SandboxError.invalidExport("detail 应返回 {drama, chapters} 或 {id, title, episodes}")
             }
-            let originID = (dict["id"] as? String) ?? id
-            let cover = (dict["cover"] as? String).flatMap { URL(string: $0) }
+            // 真实 GuoApp：{drama, chapters:[{id,title,currentEpisode,videoUrl}]}
+            if let drama = dict["drama"] as? [String: Any] {
+                guard let item = mediaItem(from: drama) else {
+                    throw SandboxError.invalidExport("detail.drama 缺少 title/sourceId")
+                }
+                let chapters = (dict["chapters"] as? [[String: Any]] ?? []).compactMap { ch -> Episode? in
+                    let name = (ch["title"] as? String)
+                        ?? (ch["currentEpisode"] as? NSNumber).map { "第\($0.intValue)集" }
+                        ?? (ch["currentEpisode"] as? String).map { "第\($0)集" }
+                    guard let name else { return nil }
+                    // raw 保存整章 JSON，resolveMedia 时组装 task.chapter 还给模块
+                    let rawData = (try? JSONSerialization.data(withJSONObject: ch)) ?? Data()
+                    let raw = String(data: rawData, encoding: .utf8) ?? ""
+                    return Episode(sourceId: moduleID, originId: item.originId,
+                                   name: name, lineName: "线路1", raw: raw)
+                }
+                let desc = (drama["desc"] as? String) ?? (drama["intro"] as? String)
+                return MediaDetail(
+                    item: item,
+                    description: desc,
+                    lines: chapters.isEmpty ? [:] : ["线路1": chapters]
+                )
+            }
+            // 存量契约：{id, title, cover, desc, episodes:[{id,name}]}
+            guard let title = dict["title"] as? String else {
+                throw SandboxError.invalidExport("detail 应返回 {drama, chapters} 或 {id, title, episodes}")
+            }
+            let originID = (dict["sourceId"] as? String) ?? (dict["id"] as? String) ?? id
+            let cover = (dict["cover"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
             let episodes = (dict["episodes"] as? [[String: Any]] ?? []).compactMap { ep -> Episode? in
                 guard let name = (ep["name"] as? String) ?? (ep["name"] as? NSNumber)?.stringValue,
                       let eid = (ep["id"] as? String) ?? (ep["id"] as? NSNumber)?.stringValue else { return nil }
@@ -151,13 +203,31 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
             return try await spiderPlayer(flag: flag, episodeID: id)
         }
         return try await runOnJSQueue { [self] in
-            let object = try callExport("resolveMedia(\(jsonLiteral(episodeID)))")
+            let call: String
+            if isNativeGuoApp {
+                // 真实 GuoApp：resolveMedia(task)，task.chapter 为 detail 的章节对象
+                let chapterJSON: String
+                if episodeID.hasPrefix("{"),
+                   let data = episodeID.data(using: .utf8),
+                   (try? JSONSerialization.jsonObject(with: data)) != nil {
+                    chapterJSON = episodeID
+                } else {
+                    chapterJSON = "{\"id\":\(jsonLiteral(episodeID))}"
+                }
+                call = "resolveMedia({chapter:\(chapterJSON)})"
+            } else {
+                call = "resolveMedia(\(jsonLiteral(episodeID)))"
+            }
+            let object = try callExport(call)
             guard let dict = object as? [String: Any],
                   let urlString = dict["url"] as? String,
                   let url = URL(string: urlString) else {
-                throw SandboxError.invalidExport("resolveMedia 应返回 {url, headers?}")
+                throw SandboxError.invalidExport("resolveMedia 应返回 {url, referer/headers}")
             }
-            let headers = (dict["headers"] as? [String: String]) ?? [:]
+            var headers = (dict["headers"] as? [String: String]) ?? [:]
+            if let referer = dict["referer"] as? String, !referer.isEmpty {
+                headers["Referer"] = headers["Referer"] ?? referer
+            }
             return MediaSource(
                 url: url,
                 headers: headers,
@@ -167,25 +237,24 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         }
     }
 
-    /// 统一搜索（VodSearchEngine）：GuoApp 模块导出 `search(keyword, page)`；
+    /// 统一搜索（VodSearchEngine）：真实 GuoApp `search(page, query)`，
+    /// 存量契约 `search(keyword, page)`；
     /// FongMi 蜘蛛走 searchContent(Page) 契约（见 FongMiSpiderEngine.swift）。
     public func search(keyword: String, page: Int) async throws -> [MediaItem] {
         if dialect == .fongmiSpider {
             return try await spiderSearch(keyword: keyword, page: page)
         }
         return try await runOnJSQueue { [self] in
-            guard let obj = try callExportOptional("search(\(jsonLiteral(keyword)), \(page))"),
+            let call = isNativeGuoApp
+                ? "search(\(page), \(jsonLiteral(keyword)))"
+                : "search(\(jsonLiteral(keyword)), \(page))"
+            guard let obj = try callExportOptional(call),
                   let dict = obj as? [String: Any] else {
                 throw SandboxError.notImplemented("该模块未实现搜索")
             }
-            let list = (dict["list"] as? [[String: Any]] ?? []).compactMap { entry -> MediaItem? in
-                guard let title = entry["title"] as? String,
-                      let id = (entry["id"] as? String) ?? (entry["id"] as? NSNumber)?.stringValue else { return nil }
-                let cover = (entry["cover"] as? String).flatMap(URL.init(string:))
-                return MediaItem(sourceId: moduleID, originId: id, title: title, cover: cover,
-                                 remark: entry["remark"] as? String)
-            }
-            return list
+            let entries = (dict["items"] as? [[String: Any]])
+                ?? (dict["list"] as? [[String: Any]]) ?? []
+            return entries.compactMap { mediaItem(from: $0) }
         }
     }
 
@@ -320,6 +389,35 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         return "\"\(escaped)\""
     }
 
+    /// 判定模块契约：manifest 带 runtime:"js" 或导出函数形参名符合真实
+    /// GuoApp（catalogPage(page,…)/search(page,…)/resolveMedia(task)）即为真实契约。
+    static func detectNativeGuoApp(manifestJSON: String, ctx: OpaquePointer,
+                                   eval: (String) throws -> JSValue) -> Bool {
+        if let data = manifestJSON.data(using: .utf8),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           (obj["runtime"] as? String) == "js" {
+            return true
+        }
+        let probe = #"""
+        (function(){
+          function firstParam(fn){
+            if (typeof fn !== 'function') return '';
+            var m = String(fn).match(/^[^(]*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)/);
+            return m ? m[1] : '';
+          }
+          return [firstParam(__exports.catalogPage), firstParam(__exports.search),
+                  firstParam(__exports.resolveMedia)].join(',');
+        })()
+        """#
+        guard let result = try? eval(probe) else { return false }
+        defer { JS_FreeValue(ctx, result) }
+        guard let cstr = JS_ToCString(ctx, result) else { return false }
+        let params = String(cString: cstr).split(separator: ",").map(String.init)
+        JS_FreeCString(ctx, cstr)
+        let nativeNames: Set<String> = ["page", "pg", "task"]
+        return params.contains { nativeNames.contains($0) }
+    }
+
     // MARK: - host.* 对象（C 回调 → 经 ctx opaque 取回 engine）
 
     func installHostObject(in ctx: OpaquePointer) {
@@ -370,6 +468,36 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         register("sha256", 1) { ctx, _, argc, argv in
             guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 0, let argv else { return QuickJSEngine.throwString(ctx, "参数错误") }
             return engine.hostSHA256(ctx, argv[0])
+        }
+
+        // 真实 GuoApp 宿主 API
+        register("fetch", 1) { ctx, _, argc, argv in
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 0, let argv else { return QuickJSEngine.throwString(ctx, "host.fetch 参数错误") }
+            return engine.hostFetchObject(ctx, argv[0])
+        }
+        register("cacheGet", 1) { ctx, _, argc, argv in
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 0, let argv else { return QuickJSEngine.throwString(ctx, "参数错误") }
+            return engine.hostCacheGet(ctx, argv[0])
+        }
+        register("cacheSet", 3) { ctx, _, argc, argv in
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 1, let argv else { return QuickJSEngine.throwString(ctx, "参数错误") }
+            return engine.hostCacheSet(ctx, argv[0], argv[1], argc > 2 ? argv[2] : nil)
+        }
+        register("dramaId", 1) { ctx, _, argc, argv in
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 0, let argv else { return QuickJSEngine.throwString(ctx, "参数错误") }
+            return engine.hostPrefixedID(ctx, argv[0])
+        }
+        register("chapterId", 2) { ctx, _, argc, argv in
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 1, let argv else { return QuickJSEngine.throwString(ctx, "参数错误") }
+            return engine.hostChapterID(ctx, argv[0], argv[1])
+        }
+        register("utf8Decode", 1) { ctx, _, argc, argv in
+            guard let engine = QuickJSEngine.engine(ctx), let ctx, argc > 0, let argv else { return QuickJSEngine.throwString(ctx, "参数错误") }
+            return engine.hostUTF8Decode(ctx, argv[0])
+        }
+        // host.source：模块标识字符串（真实 GuoApp 在 drama/chapter 里回填）
+        _ = moduleID.withCString { cstr in
+            JS_SetPropertyStr(ctx, host, "source", JS_NewString(ctx, cstr))
         }
 
         JS_SetPropertyStr(ctx, global, "host", host)
@@ -519,6 +647,138 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         return meri_js_undefined()
     }
 
+    /// host.fetch({url, method?, headers?, body?, timeoutMs?}) → {status, body, headers}
+    /// 网络仍经 bridge 白名单；失败抛带 status/body 的 Error 对象（模块以 e.status 判读）。
+    private func hostFetchObject(_ ctx: OpaquePointer, _ options: JSValue) -> JSValue {
+        guard JS_IsObject(options) else {
+            return QuickJSEngine.throwString(ctx, "host.fetch: 参数应为 {url, headers}")
+        }
+        let stringified = JS_JSONStringify(ctx, options, meri_js_undefined(), meri_js_undefined())
+        let json = cString(stringified, in: ctx)
+        JS_FreeValue(ctx, stringified)
+        guard let json,
+              let opts = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+              let urlString = opts["url"] as? String,
+              let requestURL = URL(string: urlString) else {
+            return QuickJSEngine.throwString(ctx, "host.fetch: url 非法")
+        }
+        stateLock.lock()
+        let bridge = self.bridge
+        stateLock.unlock()
+        guard let bridge else { return QuickJSEngine.throwString(ctx, "host.fetch: 桥接未安装") }
+        let method = ((opts["method"] as? String) ?? "GET").uppercased()
+        let headerMap = (opts["headers"] as? [String: String]) ?? [:]
+        let bodyData = (opts["body"] as? String).map { Data($0.utf8) }
+        let timeoutMs = (opts["timeoutMs"] as? NSNumber)?.doubleValue ?? 30_000
+
+        final class Box: @unchecked Sendable {
+            private let lock = NSLock()
+            var status = 0
+            var headers: [String: String] = [:]
+            var data: Data?
+            var error: Error?
+            func set(status: Int, headers: [String: String], data: Data?, error: Error?) {
+                lock.lock()
+                self.status = status; self.headers = headers
+                self.data = data; self.error = error
+                lock.unlock()
+            }
+            func get() -> (Int, [String: String], Data?, Error?) {
+                lock.lock(); defer { lock.unlock() }
+                return (status, headers, data, error)
+            }
+        }
+        let box = Box()
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached {
+            do {
+                let resp = try await bridge.fetchResponse(
+                    url: requestURL, method: method, headers: headerMap, body: bodyData)
+                box.set(status: resp.status, headers: resp.headers, data: resp.data, error: nil)
+            } catch {
+                box.set(status: 0, headers: [:], data: nil, error: error)
+            }
+            semaphore.signal()
+        }
+        let waitSeconds = min(max(timeoutMs / 1000, 1), 60)
+        if semaphore.wait(timeout: .now() + waitSeconds) == .timedOut {
+            return QuickJSEngine.throwErrorObject(ctx, message: "host.fetch: 请求超时", status: 0, body: "")
+        }
+        let (status, headers, data, error) = box.get()
+        if let error {
+            return QuickJSEngine.throwErrorObject(
+                ctx, message: "host.fetch: \(error.localizedDescription)", status: status, body: "")
+        }
+        let body = data.flatMap { String(data: $0, encoding: .utf8) }
+            ?? data.flatMap { String(data: $0, encoding: .isoLatin1) } ?? ""
+        let payload: [String: Any] = ["status": status, "body": body, "headers": headers]
+        guard let payloadData = try? JSONSerialization.data(withJSONObject: payload),
+              let payloadJSON = String(data: payloadData, encoding: .utf8) else {
+            return QuickJSEngine.throwString(ctx, "host.fetch: 响应序列化失败")
+        }
+        return payloadJSON.withCString { cstr in
+            JS_ParseJSON(ctx, cstr, Int(strlen(cstr)), "<host.fetch>")
+        }
+    }
+
+    static func throwErrorObject(_ ctx: OpaquePointer, message: String, status: Int, body: String) -> JSValue {
+        let error = JS_NewError(ctx)
+        _ = message.withCString { JS_SetPropertyStr(ctx, error, "message", JS_NewString(ctx, $0)) }
+        JS_SetPropertyStr(ctx, error, "status", JS_NewInt32(ctx, Int32(status)))
+        _ = body.withCString { JS_SetPropertyStr(ctx, error, "body", JS_NewString(ctx, $0)) }
+        return JS_Throw(ctx, error)
+    }
+
+    private func hostCacheGet(_ ctx: OpaquePointer, _ key: JSValue) -> JSValue {
+        guard let keyText = cString(key, in: ctx) else { return meri_js_undefined() }
+        stateLock.lock()
+        let bridge = self.bridge
+        stateLock.unlock()
+        guard let bridge, let data = bridge.cacheGet(key: keyText),
+              let value = String(data: data, encoding: .utf8) else { return meri_js_undefined() }
+        return value.withCString { cstr in JS_NewString(ctx, cstr) }
+    }
+
+    private func hostCacheSet(_ ctx: OpaquePointer, _ key: JSValue, _ value: JSValue, _ ttlMs: JSValue?) -> JSValue {
+        guard let keyText = cString(key, in: ctx),
+              let valueText = cString(value, in: ctx) else {
+            return QuickJSEngine.throwString(ctx, "host.cacheSet 参数错误")
+        }
+        var ttl: TimeInterval = 3600
+        if let ttlMs, JS_IsNumber(ttlMs) {
+            var ms: Double = 0
+            if JS_ToFloat64(ctx, &ms, ttlMs) == 0, ms > 0 { ttl = ms / 1000 }
+        }
+        stateLock.lock()
+        let bridge = self.bridge
+        stateLock.unlock()
+        bridge?.cacheSet(key: keyText, value: Data(valueText.utf8), ttl: ttl)
+        return meri_js_undefined()
+    }
+
+    private func hostPrefixedID(_ ctx: OpaquePointer, _ value: JSValue) -> JSValue {
+        guard let text = cString(value, in: ctx) else { return QuickJSEngine.throwString(ctx, "dramaId 参数错误") }
+        let full = "\(moduleID)::\(text)"
+        return full.withCString { cstr in JS_NewString(ctx, cstr) }
+    }
+
+    private func hostChapterID(_ ctx: OpaquePointer, _ vid: JSValue, _ key: JSValue) -> JSValue {
+        guard let vidText = cString(vid, in: ctx),
+              let keyText = cString(key, in: ctx) else {
+            return QuickJSEngine.throwString(ctx, "chapterId 参数错误")
+        }
+        let full = "\(vidText):\(keyText)"
+        return full.withCString { cstr in JS_NewString(ctx, cstr) }
+    }
+
+    /// host.utf8Decode(s)：把 latin1 字节串还原为 UTF-8 文本（配合 base64Decode）。
+    private func hostUTF8Decode(_ ctx: OpaquePointer, _ value: JSValue) -> JSValue {
+        guard let text = cString(value, in: ctx) else { return QuickJSEngine.throwString(ctx, "utf8Decode 参数错误") }
+        let bytes = text.unicodeScalars.map { UInt8(truncatingIfNeeded: $0.value) }
+        let decoded = String(data: Data(bytes), encoding: .utf8) ?? text
+        return decoded.withCString { cstr in JS_NewString(ctx, cstr) }
+    }
+
     private func hostBase64Encode(_ ctx: OpaquePointer, _ value: JSValue) -> JSValue {
         guard let text = cString(value, in: ctx) else { return QuickJSEngine.throwString(ctx, "base64Encode 参数错误") }
         let encoded = Data(text.utf8).base64EncodedString()
@@ -527,9 +787,12 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     private func hostBase64Decode(_ ctx: OpaquePointer, _ value: JSValue) -> JSValue {
         guard let text = cString(value, in: ctx) else { return QuickJSEngine.throwString(ctx, "base64Decode 参数错误") }
-        guard let data = Data(base64Encoded: text), let decoded = String(data: data, encoding: .utf8) else {
+        guard let data = Data(base64Encoded: text) else {
             return QuickJSEngine.throwString(ctx, "base64Decode: 非法 Base64")
         }
+        // 非 UTF-8 字节以 latin1 串返回，模块可用 host.utf8Decode 还原
+        let decoded = String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .isoLatin1) ?? ""
         return decoded.withCString { cstr in JS_NewString(ctx, cstr) }
     }
 

@@ -43,9 +43,12 @@ let package = Package(
                 .linkedFramework("SystemConfiguration", .when(platforms: [.iOS, .macOS]))
             ]
         ),
+        // 系统 zlib（原始 deflate 解压）：Swift 无内置 zlib 模块，
+        // 用 systemLibrary 包装，Apple/Linux 一致。
+        .systemLibrary(name: "CZlib", path: "Sources/CZlib"),
         .target(
             name: "MeriCore",
-            dependencies: ["CQuickJS", "CLibtorrent"],
+            dependencies: ["CQuickJS", "CLibtorrent", "CZlib"],
             path: "Sources/MeriCore",
             linkerSettings: [
                 // GuoApp zip 导入使用系统 zlib 做原始 deflate 解压
@@ -54,7 +57,7 @@ let package = Package(
         ),
         .testTarget(
             name: "MeriCoreTests",
-            dependencies: ["MeriCore"],
+            dependencies: ["MeriCore", "CZlib"],
             path: "Tests/MeriCoreTests"
         )
     ],

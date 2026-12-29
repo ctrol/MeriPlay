@@ -31,19 +31,19 @@ def main():
     # 1. GuoApp 模块
     module_dir = os.path.join(ROOT, "guoapp-module")
     manifest = load_json(os.path.join(module_dir, "manifest.json"))
-    check(manifest.get("schema") == "meriplay/v1", "guoapp manifest schema=v1")
-    check(manifest.get("type") in ("vod", "live"), "guoapp type 合法")
+    check(manifest.get("runtime") == "js", "guoapp manifest runtime=js（真实 GuoApp 写法）")
+    check(manifest.get("type") in (None, "vod", "live"), "guoapp type 合法或缺省")
     check(manifest.get("api") in (1, 2), "guoapp api ∈ {1,2}")
     check(bool(manifest.get("hosts")), "guoapp hosts 非空（最小授权）")
-    check("api.example.local" in manifest["hosts"], "guoapp hosts 白名单示例域名")
+    check(any("example.local" in h for h in manifest["hosts"]), "guoapp hosts 白名单示例域名")
 
     mainjs_path = os.path.join(module_dir, "main.js")
     with open(mainjs_path, encoding="utf-8") as f:
         mainjs = f.read()
     check("categories" in mainjs and "catalogPage" in mainjs
           and "detail" in mainjs and "resolveMedia" in mainjs,
-          "main.js 导出 GuoApp api 2 四能力")
-    check("host.get" in mainjs, "main.js 使用 host.* 桥接（唯一网络出口）")
+          "main.js 导出 GuoApp 能力")
+    check("host." in mainjs, "main.js 使用 host.* 桥接（唯一网络出口）")
     check("require(" not in mainjs or "module.exports" in mainjs, "main.js 走 CommonJS 导出")
 
     # SHA-256：manifest.sha256 语义为 main.js 的完整性校验（哈希不可自证，
@@ -57,15 +57,17 @@ def main():
         print(f"WARN: manifest 未写 sha256（可选，若填写应为 main.js 的哈希：{sha[:16]}…）")
 
     # 2. BT 清单（无脚本，sha256 不参与自校验，仅作更新指纹）
-    bt = load_json(os.path.join(ROOT, "bt-manifest.json"))
-    check(bt.get("type") == "bt", "bt-manifest type=bt（独立来源类型）")
-    check(bt.get("schema") == "meriplay/v1", "bt-manifest schema=v1")
-    check(bool(bt.get("hosts")), "bt-manifest hosts 非空")
+    bt = load_json(os.path.join(ROOT, "bt-module", "manifest.json"))
+    check(bt.get("type") == "bt", "bt-module type=bt")
+    check(bt.get("runtime") == "declarative", "bt-module runtime=declarative（声明式规则）")
+    check(bool(bt.get("hosts")), "bt-module hosts 非空")
     check(bt["search"]["url"].startswith("https://") or bt["search"]["url"].startswith("http://"),
-          "bt-manifest search.url 是 http(s) URL")
-    check("api" not in bt and "capabilities" not in bt,
-          "bt-manifest 不含 GuoApp 专属字段（api/capabilities）")
-    check(bt.get("parser", {}).get("name") == "BtRuleParser", "bt-manifest 匹配 BtRuleParser v1")
+          "bt-module search.url 是 http(s) URL")
+    check("{keyword}" in bt["search"]["url"], "bt-module search.url 含 {keyword}")
+    check(bool(bt["search"].get("selectors", {}).get("row")), "bt-module selectors.row 非空")
+    legacy = load_json(os.path.join(ROOT, "bt-manifest.json"))
+    check(legacy.get("type") == "bt" and bool(legacy.get("hosts")),
+          "旧 bt-manifest.json 存量格式仍可导入")
 
     # 3. FongMi 配置样例：验证 JSONC 注释剔除与站点分流
     fongmi_path = os.path.join(ROOT, "fongmi-config.json")

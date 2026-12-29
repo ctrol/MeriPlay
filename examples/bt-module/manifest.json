@@ -1,0 +1,23 @@
+{
+  "id": "com.example.bt.library",
+  "name": "示例 BT 模块（占位，指向用户自有站点）",
+  "version": "1.0.0",
+  "description": "BT 磁力模块标准写法示例，声明式搜索规则，不执行脚本",
+  "type": "bt",
+  "runtime": "declarative",
+  "api": 1,
+  "adult": false,
+  "hosts": ["bt.example.local", "*.bt.example.local"],
+  "capabilities": ["search"],
+  "search": {
+    "url": "https://bt.example.local/search?q={keyword}",
+    "page": "&page={page}",
+    "selectors": {
+      "row": ".result",
+      "title": ".title",
+      "size": ".size",
+      "seeds": ".seeds",
+      "magnet": "a.magnet@href"
+    }
+  }
+}

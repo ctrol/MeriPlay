@@ -1,12 +1,10 @@
 import SwiftUI
 import MeriCore
 
-/// 站源中心 Sheet（S-04）：四类来源分组、组合筛选、启停、数量统计与导入入口。
+/// 站源中心 Sheet：按来源类型分组（FongMi 订阅 / GuoApp 模块 / BT 模块 / 本地能力），
+/// 每组说明 + 导入入口 + 已装列表对齐呈现。
 struct SourceCenterSheet: View {
     @EnvironmentObject var model: AppModel
-    @State private var kindSegment = 0
-    @State private var originFilter: OriginType?
-    @State private var enabledFilter = 0
     @State private var importTarget: ImportKind?
 
     enum ImportKind: String, Identifiable {
@@ -14,172 +12,140 @@ struct SourceCenterSheet: View {
         var id: String { rawValue }
     }
 
-    var kinds: [String] { ["在线点播", "直播", "BT / 磁力"] }
-
     var body: some View {
         NavigationView {
-            SourceCenterContent(
-                kindSegment: $kindSegment,
-                originFilter: $originFilter,
-                enabledFilter: $enabledFilter,
-                onImport: { kind in importTarget = kind }
-            )
-            .environmentObject(model)
-            .navigationTitle("站源中心")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { model.showSourceCenter = false }
-                }
-            }
-            .sheet(item: $importTarget) { kind in
-                Group {
-                    switch kind {
-                    case .fongmi: ImportFongMiView()
-                    case .guoapp: ImportGuoAppView()
-                    case .bt: ImportBTView()
+            SourceCenterContent(onImport: { kind in importTarget = kind })
+                .environmentObject(model)
+                .navigationTitle("站源中心")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { model.showSourceCenter = false }
                     }
                 }
-                .environmentObject(model)
-            }
+                .sheet(item: $importTarget) { kind in
+                    Group {
+                        switch kind {
+                        case .fongmi: ImportFongMiView()
+                        case .guoapp: ImportGuoAppView()
+                        case .bt: ImportBTView()
+                        }
+                    }
+                    .environmentObject(model)
+                }
         }
     }
 }
 
-/// 站源内容（Sheet 与「我的 › 站源中心」复用）
+/// 站源内容（Sheet 与「我的 › 站源与模块」复用）
 struct SourceCenterContent: View {
     @EnvironmentObject var model: AppModel
-    @Binding var kindSegment: Int
-    @Binding var originFilter: OriginType?
-    @Binding var enabledFilter: Int
     var onImport: (SourceCenterSheet.ImportKind) -> Void
 
-    var kinds: [String] { ["在线点播", "直播", "BT / 磁力"] }
-    var enabledFilters: [String] { ["全部", "已启用", "已停用"] }
+    struct GroupInfo {
+        let origin: OriginType
+        let icon: String
+        let desc: String
+        let importKind: SourceCenterSheet.ImportKind?
+        let importTitle: String?
+    }
+
+    var groups: [GroupInfo] {
+        [
+            GroupInfo(origin: .fongmi, icon: "arrow.down.doc",
+                      desc: "一份订阅包含多个站点（点播 / 直播 / 解析），导入后逐站标注引擎。",
+                      importKind: .fongmi, importTitle: "导入订阅"),
+            GroupInfo(origin: .guoapp, icon: "shippingbox",
+                      desc: "单个站源模块（zip：manifest.json + main.js），在沙箱中运行。",
+                      importKind: .guoapp, importTitle: "导入模块"),
+            GroupInfo(origin: .bt, icon: "link",
+                      desc: "磁力搜索模块（zip：manifest.json 声明式规则），产出磁力结果后走内置 BT 下载。",
+                      importKind: .bt, importTitle: "导入模块"),
+            GroupInfo(origin: .local, icon: "iphone",
+                      desc: "本机能力：直接打开 magnet: 链接与 .torrent 文件，常驻不可卸载。",
+                      importKind: nil, importTitle: nil),
+        ]
+    }
 
     var body: some View {
-        VStack(spacing: 12) {
-            Picker("", selection: $kindSegment) {
-                ForEach(Array(kinds.enumerated()), id: \.offset) { index, name in
-                    Text(name).tag(index)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
-
-            originStats
-
-            // 三类导入入口常驻（§4.2-1）：避免切分段时按钮跳动与文字截断；
-            // BT 清单为独立来源类型（T-05），任意分段均可导入，导入后自动切到 BT / 磁力。
-            HStack(spacing: 8) {
-                importButton("FongMi 订阅", color: Theme.color(for: .fongmi), icon: "arrow.down.doc") {
-                    onImport(.fongmi)
-                    kindSegment = 0
-                }
-                importButton("GuoApp 模块", color: Theme.color(for: .guoapp), icon: "shippingbox") {
-                    onImport(.guoapp)
-                }
-                importButton("BT 清单", color: Theme.color(for: .bt), icon: "magnet") {
-                    onImport(.bt)
-                    kindSegment = 2
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
+                ForEach(groups, id: \.origin) { group in
+                    groupSection(group)
                 }
             }
             .padding(.horizontal, 14)
-
-            filterBar
-
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    ForEach(filteredModules) { module in
-                        SourceModuleRow(
-                            module: module,
-                            onToggle: { newValue in
-                                model.mutateStore { $0.setEnabled(newValue, moduleID: module.id) }
-                                model.showToast("\(module.name)：\(newValue ? "已启用" : "已停用")")
-                                if newValue { model.setActive(module) }
-                            },
-                            onDomain: {
-                                let count = model.sourceStore.module(id: module.id)?.hosts.count ?? 0
-                                model.showToast("域名白名单共 \(count) 个（管理见「我的 › 权限与域名」）")
-                            },
-                            onDetect: {
-                                detect(module)
-                            }
-                        )
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 20)
-            }
+            .padding(.vertical, 14)
         }
         .background(Color(.systemGroupedBackground))
     }
 
-    var originStats: some View {
-        HStack(spacing: 8) {
-            ForEach(OriginType.allCases, id: \.self) { origin in
-                let count = model.sourceStore.counts()[origin] ?? (0, 0)
-                Button {
-                    originFilter = originFilter == origin ? nil : origin
-                } label: {
-                    VStack(spacing: 3) {
-                        Text(origin.label)
-                            .font(.system(size: 10, weight: .medium))
-                            .lineLimit(1)
-                        Text("\(count.enabled)/\(count.total)")
-                            .font(.system(size: 14, weight: .bold))
+    @ViewBuilder
+    func groupSection(_ group: GroupInfo) -> some View {
+        let modules = model.sourceStore.all().filter { $0.origin == group.origin }
+        let enabledCount = modules.filter { $0.enabled }.count
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: group.icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(Theme.color(for: group.origin))
+                    .frame(width: 34, height: 34)
+                    .background(Theme.color(for: group.origin).opacity(0.15))
+                    .cornerRadius(9)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(group.origin.label)
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("已启用 \(enabledCount)/\(modules.count)")
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(
-                        originFilter == origin
-                            ? Theme.color(for: origin).opacity(0.2)
-                            : Color(.secondarySystemGroupedBackground)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(Theme.color(for: origin).opacity(originFilter == origin ? 1 : 0.25), lineWidth: originFilter == origin ? 1.5 : 0)
-                    )
-                    .cornerRadius(10)
+                    Text(group.desc)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 14)
-    }
-
-    var filterBar: some View {
-        HStack(spacing: 8) {
-            ForEach(Array(enabledFilters.enumerated()), id: \.offset) { index, name in
-                Button {
-                    enabledFilter = index
-                } label: {
-                    Text(name)
-                        .font(.system(size: 12, weight: enabledFilter == index ? .semibold : .regular))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(enabledFilter == index ? Theme.accent.opacity(0.2) : Color(.secondarySystemGroupedBackground))
-                        .foregroundColor(enabledFilter == index ? Theme.accent : .secondary)
-                        .cornerRadius(12)
+                Spacer(minLength: 0)
+                if let kind = group.importKind, let title = group.importTitle {
+                    Button {
+                        onImport(kind)
+                    } label: {
+                        Label(title, systemImage: "plus")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Theme.color(for: group.origin).opacity(0.15))
+                            .foregroundColor(Theme.color(for: group.origin))
+                            .cornerRadius(9)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
-            Spacer()
-        }
-        .padding(.horizontal, 14)
-    }
 
-    var filteredModules: [SourceModule] {
-        let kindTargets: Set<ModuleKind> = kindSegment == 0 ? [.vod] : kindSegment == 1 ? [.live] : [.bt]
-        return model.sourceStore.all().filter { module in
-            // 本地能力只出现在 BT / 磁力分段
-            guard kindTargets.contains(module.kind) else { return false }
-            if let f = originFilter, module.origin != f { return false }
-            switch enabledFilter {
-            case 1: return module.enabled
-            case 2: return !module.enabled
-            default: return true
+            if modules.isEmpty {
+                Text(group.importKind == nil ? "暂无" : "尚未导入，点右上角「\(group.importTitle ?? "导入")」添加")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(Color(.secondarySystemGroupedBackground))
+                    .cornerRadius(12)
+            } else {
+                ForEach(modules) { module in
+                    SourceModuleRow(
+                        module: module,
+                        onToggle: { newValue in
+                            model.mutateStore { $0.setEnabled(newValue, moduleID: module.id) }
+                            model.showToast("\(module.name)：\(newValue ? "已启用" : "已停用")")
+                            if newValue { model.setActive(module) }
+                        },
+                        onDomain: {
+                            let count = model.sourceStore.module(id: module.id)?.hosts.count ?? 0
+                            model.showToast("域名白名单共 \(count) 个（管理见「我的 › 权限与域名」）")
+                        },
+                        onDetect: { detect(module) }
+                    )
+                }
             }
         }
     }
@@ -187,11 +153,11 @@ struct SourceCenterContent: View {
     func detect(_ module: SourceModule) {
         switch module.engine {
         case .quickjsSandbox:
-            model.showToast("预检：main.js 已就绪，QuickJS 沙箱可执行（M2 接入运行时）")
+            model.showToast("预检：main.js 已就绪，QuickJS 沙箱可执行")
         case .nativeDeclared:
             model.showToast("预检：声明式模块，编译期解析器匹配")
         case .cloudBridge:
-            model.showToast("预检：含 JAR 站点，需云桥或等价模块（§3.4）")
+            model.showToast("预检：含 JAR 站点，需云桥或等价模块")
         case .builtin:
             model.showToast("本地能力：支持 magnet: / .torrent 直接打开")
         }
@@ -246,7 +212,7 @@ struct ImportGuoAppView: View {
                         showZipImporter = true
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: "doc.zipper")
+                            Image(systemName: "archivebox")
                             Text(zipName.map { "已选择：\($0)（点击更换）" }
                                  ?? "上传 GuoApp .zip 文件（自动解出 manifest.json + main.js）")
                                 .font(.system(size: 13, weight: .medium))
@@ -410,10 +376,10 @@ struct ImportGuoAppView: View {
                 model.showToast("能力：\(caps.names.joined(separator: " / "))")
                 preview = SourceModule(
                     id: manifest.id, name: manifest.name, version: manifest.version,
-                    origin: .guoapp, kind: manifest.type == "live" ? .live : .vod,
+                    origin: .guoapp, kind: manifest.kind,
                     api: manifest.api, hosts: manifest.hosts, adult: manifest.adult,
                     enabled: false, available: true,
-                    compatibilityBadge: "能力 \(caps.names.count)/4",
+                    compatibilityBadge: "能力：\(caps.names.joined(separator: " / "))",
                     engine: jsBody.isEmpty ? .nativeDeclared : .quickjsSandbox
                 )
             } catch {
@@ -557,45 +523,70 @@ struct ImportFongMiView: View {
     }
 }
 
-/// BT 模块导入（T-05，青色）：清单 URL / 本地 bt-manifest.json。
+/// BT 磁力模块导入：与 GuoApp 模块一致的 zip 导入（manifest.json 声明式规则），
+/// 也支持粘贴清单 JSON / 清单或 zip 的 URL。标准写法见 docs/module-format.md。
 struct ImportBTView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) var dismiss
     @State private var manifestText = ""
+    @State private var mainJSText = ""
+    @State private var preview: SourceModule?
     @State private var errorText: String?
-    @State private var report: String?
+    @State private var reviewed = false
     @State private var sourceURL: String?
+    @State private var showZipImporter = false
+    @State private var zipName: String?
 
     var body: some View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     header(color: Theme.color(for: .bt),
-                           title: "导入 BT 模块清单",
-                           desc: "MeriPlay 自有 bt-manifest.json（schema v1），与 GuoApp 模块是独立来源类型。仅支持用户自建/获授权站点；App 不内置任何公开磁力站或 Tracker。")
+                           title: "导入 BT 磁力模块",
+                           desc: "与 GuoApp 模块相同的 zip 包：manifest.json 声明搜索规则（search.url / selectors），不执行脚本。仅支持用户自建/获授权站点；App 不内置任何公开磁力站或 Tracker。")
 
-                    fieldLabel("bt-manifest.json 内容")
+                    Button {
+                        showZipImporter = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "archivebox")
+                            Text(zipName.map { "已选择：\($0)（点击更换）" }
+                                 ?? "上传 BT 模块 .zip 文件（自动解出 manifest.json）")
+                                .font(.system(size: 13, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Theme.color(for: .bt).opacity(0.16))
+                        .foregroundColor(Theme.color(for: .bt))
+                        .cornerRadius(10)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Theme.color(for: .bt).opacity(0.5), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    fieldLabel("manifest.json 内容（或清单 / .zip 下载链接）")
                     CodeTextEditor($manifestText, height: 150, mono: true)
 
                     if let errorText {
                         Label(errorText, systemImage: "xmark.octagon")
                             .font(.system(size: 12)).foregroundColor(.red)
                     }
-                    if let report {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("预检").font(.system(size: 13, weight: .semibold))
-                            Text(report).font(.system(size: 12)).foregroundColor(.secondary)
+                    if let preview {
+                        previewCard(preview)
+                        if let rule = preview.btSearch {
+                            Text("搜索入口：\(rule.url)")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundColor(.secondary)
                         }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(.secondarySystemGroupedBackground))
-                        .cornerRadius(12)
                     }
 
                     Button {
-                        runImport()
+                        precheck()
                     } label: {
-                        Text("解析并导入")
+                        Text("解析预检")
                             .font(.system(size: 15, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
@@ -604,6 +595,27 @@ struct ImportBTView: View {
                             .cornerRadius(12)
                     }
                     .buttonStyle(.plain)
+
+                    if preview != nil {
+                        Toggle("已确认该模块的域名白名单与搜索规则",
+                               isOn: $reviewed)
+                            .font(.system(size: 12))
+                            .tint(Theme.accent)
+
+                        Button {
+                            install()
+                        } label: {
+                            Text("确认导入")
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(reviewed ? Theme.color(for: .bt) : Color.secondary.opacity(0.3))
+                                .foregroundColor(reviewed ? .white : .secondary)
+                                .cornerRadius(12)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!reviewed)
+                    }
                 }
                 .padding(16)
             }
@@ -615,36 +627,112 @@ struct ImportBTView: View {
                 }
             }
         }
+        .sheet(isPresented: $showZipImporter) {
+            ZipDocumentPicker(
+                onPick: { url in
+                    model.pickedZipURL = url
+                    showZipImporter = false
+                },
+                onCancel: { showZipImporter = false }
+            )
+        }
+        .meriOnChange(of: model.pickedZipURL) { url in
+            if let url {
+                model.pickedZipURL = nil
+                importZipFile(url)
+            }
+        }
     }
 
-    func runImport() {
+    func importZipFile(_ url: URL) {
         errorText = nil
-        report = nil
-        let text = manifestText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else {
-            errorText = "清单内容为空"
-            return
+        preview = nil
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let archive = try ZipArchiveReader.extractBTModule(from: data)
+            guard let manifestString = String(data: archive.manifest, encoding: .utf8) else {
+                throw ZipArchiveError.corruptedEntry(archive.manifestPath)
+            }
+            manifestText = manifestString
+            mainJSText = archive.mainJS.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            sourceURL = nil
+            zipName = url.lastPathComponent
+            precheck()
+        } catch {
+            let reason = (error as? LocalizedError)?.errorDescription ?? "zip 读取失败"
+            errorText = "zip 导入失败：\(reason)"
         }
-        sourceURL = ImportFetcher.isImportURL(text) ? text : nil
+    }
+
+    func precheck() {
+        errorText = nil
+        preview = nil
+        reviewed = false
         Task { @MainActor in
             do {
-                let body = ImportFetcher.isImportURL(text) ? try await ImportFetcher.load(text) : text
-                if ImportFetcher.isImportURL(text) { manifestText = body }
-                guard let data = body.data(using: .utf8) else {
+                var body = manifestText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !body.isEmpty else {
                     errorText = "清单内容为空"
                     return
                 }
-                switch model.importBT(manifestData: data, updateURL: sourceURL) {
-                case .success(let module):
-                    report = "搜索入口：\(module.btSearch?.url ?? "-")\n域名白名单：\(module.hosts.joined(separator: ", "))"
-                    model.showToast("已导入 BT 模块：\(module.name)")
-                    dismiss()
-                case .failure(let error):
-                    errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                sourceURL = nil
+                if ImportFetcher.isImportURL(body) {
+                    let originalURL = body
+                    let downloaded = try await ImportFetcher.loadData(
+                        originalURL, maxBytes: ImportFetcher.zipMaxBytes)
+                    if ZipArchiveReader.isZip(downloaded) {
+                        let archive = try ZipArchiveReader.extractBTModule(from: downloaded)
+                        guard let manifestString = String(data: archive.manifest, encoding: .utf8) else {
+                            throw ZipArchiveError.corruptedEntry(archive.manifestPath)
+                        }
+                        manifestText = manifestString
+                        mainJSText = archive.mainJS.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                        body = manifestString.trimmingCharacters(in: .whitespacesAndNewlines)
+                        zipName = URL(string: originalURL)?.lastPathComponent
+                    } else {
+                        body = String(data: downloaded, encoding: .utf8) ?? ""
+                        manifestText = body
+                        mainJSText = ""
+                        sourceURL = originalURL
+                    }
                 }
+                guard let data = body.data(using: .utf8), !body.isEmpty else {
+                    errorText = "清单内容为空"
+                    return
+                }
+                if !mainJSText.isEmpty {
+                    errorText = "BT 模块只支持声明式 search 规则，不执行 main.js；请移除脚本后重新打包"
+                    return
+                }
+                let manifest = try BtManifestParser.parse(data)
+                preview = SourceModule(
+                    id: manifest.id, name: manifest.name, version: manifest.version,
+                    origin: .bt, kind: .bt,
+                    hosts: manifest.hosts, adult: manifest.adult,
+                    enabled: false, available: true,
+                    compatibilityBadge: "BT-Module · 声明式规则",
+                    engine: .nativeDeclared,
+                    btSearch: manifest.search
+                )
             } catch {
-                errorText = (error as? LocalizedError)?.errorDescription ?? "清单拉取失败"
+                errorText = (error as? LocalizedError)?.errorDescription ?? "清单解析失败"
             }
+        }
+    }
+
+    func install() {
+        let result = model.importBT(
+            manifestData: manifestText.data(using: .utf8) ?? Data(),
+            mainJS: mainJSText.isEmpty ? nil : Data(mainJSText.utf8),
+            updateURL: sourceURL)
+        switch result {
+        case .success(let module):
+            model.showToast("已导入 BT 模块：\(module.name)")
+            dismiss()
+        case .failure(let error):
+            errorText = (error as? LocalizedError)?.errorDescription ?? "导入失败"
         }
     }
 }
@@ -690,22 +778,6 @@ struct CodeTextEditor: View {
             .background(Color(.secondarySystemGroupedBackground))
             .cornerRadius(10)
     }
-}
-
-func importButton(_ title: String, color: Color, icon: String, action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-        VStack(spacing: 4) {
-            Image(systemName: icon).font(.system(size: 15))
-            Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 9)
-        .background(color.opacity(0.15))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(color.opacity(0.6), lineWidth: 1))
-        .foregroundColor(color)
-        .cornerRadius(12)
-    }
-    .buttonStyle(.plain)
 }
 
 func previewCard(_ module: SourceModule) -> some View {

@@ -9,6 +9,8 @@ import FoundationNetworking
 public protocol HostBridgeProtocol: AnyObject {
     /// host.get / host.post：唯一网络出口（白名单在 WhitelistNetworkClient 内校验）
     func fetch(url: URL, method: String, headers: [String: String], body: Data?) async throws -> Data
+    /// host.fetch（真实 GuoApp）：需要 HTTP 状态码与响应头
+    func fetchResponse(url: URL, method: String, headers: [String: String], body: Data?) async throws -> (status: Int, headers: [String: String], data: Data)
     /// host.getLocalStorage / setLocalStorage：按 sourceId 隔离的 KV
     func localStorageGet(key: String) -> String?
     func localStorageSet(key: String, value: String)
@@ -21,6 +23,13 @@ public protocol HostBridgeProtocol: AnyObject {
     func sha256Hex(_ input: Data) -> String
     /// host.log：诊断台可查的脱敏模块日志
     func log(_ message: String)
+}
+
+public extension HostBridgeProtocol {
+    func fetchResponse(url: URL, method: String, headers: [String: String], body: Data?) async throws -> (status: Int, headers: [String: String], data: Data) {
+        let data = try await fetch(url: url, method: method, headers: headers, body: body)
+        return (200, [:], data)
+    }
 }
 
 /// 默认实现：白名单网络 + 文件存储 + TTL 缓存（内存版，M2 可替换磁盘缓存）。
@@ -61,6 +70,24 @@ public final class DefaultHostBridge: HostBridgeProtocol, @unchecked Sendable {
         )
         let (data, _) = try await network.session.data(for: request)
         return data
+    }
+
+    public func fetchResponse(url: URL, method: String, headers: [String: String], body: Data?) async throws -> (status: Int, headers: [String: String], data: Data) {
+        let request = try network.makeRequest(
+            url: url, method: method,
+            headers: headers,
+            whitelist: whitelist,
+            body: body
+        )
+        let (data, response) = try await network.session.data(for: request)
+        let http = response as? HTTPURLResponse
+        var responseHeaders: [String: String] = [:]
+        if let http {
+            for (key, value) in http.allHeaderFields {
+                responseHeaders[String(describing: key)] = String(describing: value)
+            }
+        }
+        return (http?.statusCode ?? 200, responseHeaders, data)
     }
 
     // MARK: - 模块私有 KV（按 sourceId 隔离）

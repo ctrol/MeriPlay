@@ -1,5 +1,5 @@
 import XCTest
-import zlib
+import CZlib
 @testable import MeriCore
 
 /// GuoApp zip 上传导入：ZIP 解析、stored/deflate 解压与安全边界。

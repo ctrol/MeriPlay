@@ -20,6 +20,7 @@ Packages/MeriCore/          领域层（无 UI 依赖；macOS/Linux 可 swift te
   Sources/MeriCore/BT/      LibtorrentEngine + POSIXStreamServer（127.0.0.1 byte-range 边下边播）
 App/                        SwiftUI 目标（iOS 15.5+）
   Players/                  MeriPlayerEngine 协议 + SystemPlayerEngine(AVPlayer) + VLCPlayerEngine(MobileVLCKit)
+docs/module-format.md       模块标准（GuoApp / BT 包形态、字段与约束）
 examples/                   合规示例（占位地址，不含真实站源/Tracker；fongmi-spider.js 为蜘蛛契约样例）
 scripts/                    gen-altstore.py / compliance-scan.sh / verify-examples.py
 .github/workflows/build.yml CI：测试 → 未签名 IPA → altstore.json → Release

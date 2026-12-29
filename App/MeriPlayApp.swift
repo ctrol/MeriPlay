@@ -199,9 +199,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func importBT(manifestData: Data, updateURL: String? = nil) -> Result<SourceModule, Error> {
+    func importBT(manifestData: Data, mainJS: Data? = nil, updateURL: String? = nil) -> Result<SourceModule, Error> {
         do {
-            var module = try installer.installBT(manifestData: manifestData)
+            var module = try installer.installBT(manifestData: manifestData, mainJS: mainJS)
             if let updateURL { module.updateURL = updateURL }
             mutateStore { $0.upsert(module) }
             return .success(module)

@@ -160,7 +160,7 @@ struct SearchView: View {
                     $0.origin == .bt && $0.enabled && $0.available
                 }
                 if btModules.isEmpty {
-                    lines = ["未启用 BT 模块：请在「站源中心 › BT / 磁力」导入 bt-manifest.json（T-05）",
+                    lines = ["未启用 BT 模块：请在「站源与模块 › BT 模块」导入模块 zip",
                              "App 不内置任何公开磁力站或 Tracker"]
                 } else {                    let (found, errors) = await searchBtModules(btModules, keyword: word)
                     btResults = found

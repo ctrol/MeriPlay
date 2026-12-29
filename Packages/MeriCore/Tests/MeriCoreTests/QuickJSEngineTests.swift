@@ -6,6 +6,7 @@ final class StaticHostBridge: HostBridgeProtocol, @unchecked Sendable {
     var responses: [String: String] = [:]   // url → 响应文本
     var logs: [String] = []
     var storage: [String: String] = [:]
+    var cache: [String: Data] = [:]
 
     func fetch(url: URL, method: String, headers: [String: String], body: Data?) async throws -> Data {
         guard let response = responses[url.absoluteString] else {
@@ -16,8 +17,8 @@ final class StaticHostBridge: HostBridgeProtocol, @unchecked Sendable {
 
     func localStorageGet(key: String) -> String? { storage[key] }
     func localStorageSet(key: String, value: String) { storage[key] = value }
-    func cacheGet(key: String) -> Data? { nil }
-    func cacheSet(key: String, value: Data, ttl: TimeInterval) {}
+    func cacheGet(key: String) -> Data? { cache[key] }
+    func cacheSet(key: String, value: Data, ttl: TimeInterval) { cache[key] = value }
     func base64Encode(_ input: Data) -> String { input.base64EncodedString() }
     func base64Decode(_ input: String) -> Data? { Data(base64Encoded: input) }
     func sha256Hex(_ input: Data) -> String { SHA256.hex(input) }

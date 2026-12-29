@@ -6,7 +6,7 @@ public enum OriginType: String, Codable, CaseIterable, Sendable {
     case fongmi
     /// 紫色：GuoApp 站源模块（manifest.json + main.js，QuickJS 沙箱）
     case guoapp
-    /// 青色：BT 模块（MeriPlay 自有 bt-manifest.json，非 GuoApp 生态）
+    /// 青色：BT 模块（zip + manifest.json 声明式规则，写法与 GuoApp 模块对齐）
     case bt
     /// 灰色：本地能力（本机 .torrent / magnet:，常驻不可卸载）
     case local
@@ -33,8 +33,8 @@ public enum OriginType: String, Codable, CaseIterable, Sendable {
     public var formatLabel: String {
         switch self {
         case .fongmi: return "VodConfig JSON / M3U"
-        case .guoapp: return "manifest.json · schema v1"
-        case .bt: return "bt-manifest.json · schema v1"
+        case .guoapp: return "manifest.json + main.js"
+        case .bt: return "manifest.json · 声明式规则"
         case .local: return "magnet: / .torrent"
         }
     }

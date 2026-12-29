@@ -1,68 +1,64 @@
-// 示例 GuoApp 站源模块 main.js（api 2，CommonJS 同步导出）
-// 契约：categories() / catalogPage(category, page) / detail(id) / resolveMedia(episodeId)
-// 能力边界：本脚本运行在 MeriPlay QuickJS-NG 沙箱（无 JIT、无文件/进程能力），
-// 所有网络请求必须经 host.get/host.post（域名白名单过滤），不得直连。
-"use strict";
-
+// 示例 GuoApp 站源模块（真实 GuoApp 写法，见 docs/module-format.md）
+// 占位数据，不指向任何真实内容；网络只能经 host.fetch（hosts 白名单）。
 var DEMO = [
-  {
-    id: "demo-001",
-    title: "示例影片 A（占位，无真实内容）",
-    category: "movie",
-    episodes: ["第1集", "第2集"],
-    playUrl: "https://api.example.local/demo/media/a.mp4"
-  },
-  {
-    id: "demo-002",
-    title: "示例影片 B（占位，无真实内容）",
-    category: "series",
-    episodes: ["第1集", "第2集", "第3集"],
-    playUrl: "https://api.example.local/demo/media/b.mp4"
-  }
+  { sourceId: "demo-001", title: "示例影片 A（占位）", category: "1" },
+  { sourceId: "demo-002", title: "示例影片 B（占位）", category: "2" }
 ];
 
-function categories() {
-  host.log("[demo] categories");
-  return [
-    { id: "movie", name: "电影" },
-    { id: "series", name: "剧集" }
-  ];
-}
-
-function catalogPage(category, page) {
-  host.log("[demo] catalogPage " + category + " p" + page);
-  var list = DEMO.filter(function (item) { return item.category === category; });
-  return { list: list, hasMore: false };
-}
-
-function detail(id) {
-  host.log("[demo] detail " + id);
-  var item = DEMO.find(function (it) { return it.id === id; });
-  if (!item) return null;
+function makeDrama(item) {
   return {
-    id: item.id,
+    id: host.dramaId(item.sourceId),
+    source: host.source,
+    sourceId: item.sourceId,
     title: item.title,
     cover: "",
-    desc: "演示条目：不指向任何真实内容。",
-    episodes: item.episodes.map(function (name, index) {
-      return { id: item.id + ":" + index, name: name };
-    })
+    badge: "演示"
   };
 }
 
-function resolveMedia(episodeId) {
-  host.log("[demo] resolveMedia " + episodeId);
-  var parts = String(episodeId).split(":");
-  var item = DEMO.find(function (it) { return it.id === parts[0]; });
-  if (!item) return null;
-  // 网络请求示例（会被白名单过滤）：
-  // var res = host.getJson("https://api.example.local/demo/resolve?id=" + parts[0]);
-  return { url: item.playUrl, headers: { "Referer": "https://api.example.local/" } };
-}
-
 module.exports = {
-  categories: categories,
-  catalogPage: catalogPage,
-  detail: detail,
-  resolveMedia: resolveMedia
+  validCategory: function (category) {
+    return category === "" || category === "1" || category === "2";
+  },
+  categories: function () {
+    return [{ id: "1", name: "电影" }, { id: "2", name: "剧集" }];
+  },
+  catalogPage: function (page, category) {
+    var items = DEMO.filter(function (item) {
+      return !category || item.category === category;
+    }).map(makeDrama);
+    return { items: items, hasMore: false };
+  },
+  search: function (page, query) {
+    var items = DEMO.filter(function (item) {
+      return item.title.indexOf(query) >= 0;
+    }).map(makeDrama);
+    return { items: items, hasMore: false };
+  },
+  detail: function (sourceId) {
+    var item = DEMO.filter(function (it) { return it.sourceId === sourceId; })[0];
+    if (!item) throw new Error("条目不存在");
+    var drama = makeDrama(item);
+    drama.desc = "演示条目：不指向任何真实内容。";
+    return {
+      drama: drama,
+      chapters: [1, 2].map(function (ep) {
+        return {
+          id: host.chapterId(sourceId, "1-" + ep),
+          source: host.source,
+          title: "第" + ep + "集",
+          currentEpisode: String(ep),
+          videoUrl: "/w/" + sourceId + "-1-" + ep + ".html"
+        };
+      })
+    };
+  },
+  resolveMedia: function (task) {
+    var chapter = (task && task.chapter) || {};
+    if (!chapter.videoUrl) throw new Error("缺少播放地址");
+    return {
+      url: "https://www.example.local/demo/media.mp4",
+      referer: "https://www.example.local/"
+    };
+  }
 };

@@ -83,12 +83,12 @@ public final class DLNADiscoverer: @unchecked Sendable {
     }
 
     private static func ssdpSearch(timeout: TimeInterval) -> [URL] {
-        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        let fd = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), 0)
         guard fd >= 0 else { return [] }
         defer { close(fd) }
 
         var ttl: UInt8 = 2
-        setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
+        setsockopt(fd, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
         var timeoutVal = timeval(tv_sec: 0, tv_usec: 200_000)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeoutVal, socklen_t(MemoryLayout<timeval>.size))
 
@@ -96,7 +96,7 @@ public final class DLNADiscoverer: @unchecked Sendable {
         #if canImport(Darwin)
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         #endif
-        addr.sin_family = UInt8(AF_INET)
+        addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = UInt16(1900).bigEndian
         addr.sin_addr = in_addr(s_addr: inet_addr("239.255.255.250"))
 
@@ -131,7 +131,7 @@ public final class DLNADiscoverer: @unchecked Sendable {
             let text = String(decoding: buffer[0..<received].map { UInt8(bitPattern: $0) }, as: UTF8.self)
             for line in text.split(separator: "\r\n") {
                 if line.uppercased().hasPrefix("LOCATION:"),
-                   let url = URL(string: line.dropFirst("LOCATION:".count).trimmingCharacters(in: .whitespaces)) {
+                   let url = URL(string: line.dropFirst("LOCATION:".count).trimmingCharacters(in: CharacterSet.whitespaces)) {
                     urls.append(url)
                 }
             }

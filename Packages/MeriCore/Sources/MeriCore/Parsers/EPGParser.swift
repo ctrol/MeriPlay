@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// EPG 节目条目（L-01 高阶，M5-2）：XMLTV 与轻量 JSON 统一模型。
 public struct EPGProgram: Codable, Hashable, Sendable {

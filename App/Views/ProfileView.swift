@@ -98,18 +98,10 @@ struct ProfileView: View {
 /// 站源中心列表页（与 Sheet 复用同一内容视图）
 struct SourceCenterPage: View {
     @EnvironmentObject var model: AppModel
-    @State private var kindSegment = 0
-    @State private var originFilter: OriginType?
-    @State private var enabledFilter = 0
     @State private var importTarget: SourceCenterSheet.ImportKind?
 
     var body: some View {
-        SourceCenterContent(
-            kindSegment: $kindSegment,
-            originFilter: $originFilter,
-            enabledFilter: $enabledFilter,
-            onImport: { kind in importTarget = kind }
-        )
+        SourceCenterContent(onImport: { kind in importTarget = kind })
         .environmentObject(model)
         .navigationTitle("站源与模块")
         .sheet(item: $importTarget) { kind in

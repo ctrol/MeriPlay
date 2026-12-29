@@ -62,7 +62,7 @@ public final class ManifestInstaller: @unchecked Sendable {
 
         return SourceModule(
             id: manifest.id, name: manifest.name, version: manifest.version,
-            origin: .guoapp, kind: manifest.type == "live" ? .live : .vod,
+            origin: .guoapp, kind: manifest.kind,
             api: manifest.api, hosts: manifest.hosts, adult: manifest.adult,
             enabled: false, available: true,
             compatibilityBadge: engine == .quickjsSandbox ? "JS-Module · QuickJS 沙箱" : "声明式 \(manifest.parser?.name ?? "?")",
@@ -93,7 +93,12 @@ public final class ManifestInstaller: @unchecked Sendable {
 
     // MARK: - BT 模块
 
-    public func installBT(manifestData: Data) throws -> SourceModule {
+    /// 安装 BT 模块。标准包为 zip（manifest.json 声明式规则）；mainJS 非空表示
+    /// 包内带了脚本，BT 模块不执行脚本，直接拒绝并说明原因。
+    public func installBT(manifestData: Data, mainJS: Data? = nil) throws -> SourceModule {
+        if mainJS != nil {
+            throw ManifestError.invalidField("BT 模块只支持声明式 search 规则，不执行 main.js；请移除脚本后重新打包")
+        }
         let manifest = try BtManifestParser.parse(manifestData)
         // BT 清单无脚本，manifest.sha256 不参与自校验（哈希不可自证）；
         // 此处计算并记录清单指纹，供「声明式模块校验与更新」（S-09）版本比对。
@@ -104,6 +109,7 @@ public final class ManifestInstaller: @unchecked Sendable {
 
         let moduleDir = modulesRoot.appendingPathComponent(manifest.id, isDirectory: true)
         try FileManager.default.createDirectory(at: moduleDir, withIntermediateDirectories: true)
+        try manifestData.write(to: moduleDir.appendingPathComponent("manifest.json"))
         try manifestData.write(to: moduleDir.appendingPathComponent("bt-manifest.json"))
 
         return SourceModule(

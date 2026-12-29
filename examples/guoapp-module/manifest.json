@@ -1,20 +1,12 @@
 {
-  "schema": "meriplay/v1",
-  "id": "com.guoapp.module.demo.theater",
+  "id": "com.example.theater",
   "name": "示例剧场模块（演示）",
   "version": "1.0.0",
-  "type": "vod",
-  "api": 2,
+  "description": "GuoApp 写法示例站源，占位地址不指向真实内容",
+  "runtime": "js",
+  "api": 1,
   "adult": false,
-  "hosts": ["api.example.local"],
-  "entry": {
-    "categories": "https://api.example.local/demo/categories",
-    "catalog": "https://api.example.local/demo/catalog?class={class}&page={page}",
-    "detail": "https://api.example.local/demo/detail?id={id}",
-    "play": "https://api.example.local/demo/play?id={id}"
-  },
-  "headers": { "User-Agent": "MeriPlay/1.0" },
-  "capabilities": ["categories", "catalogPage", "detail", "resolveMedia"],
-  "parser": { "name": "VodHttpParser", "version": 1 },
-  "sha256": ""
+  "hosts": ["www.example.local", "*.example.local"],
+  "capabilities": ["search"],
+  "baseUrl": "https://www.example.local"
 }

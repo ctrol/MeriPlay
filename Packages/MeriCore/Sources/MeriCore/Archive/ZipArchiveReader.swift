@@ -1,5 +1,5 @@
 import Foundation
-import zlib
+import CZlib
 
 /// 受限 ZIP 读取错误（GuoApp 模块 zip 导入）。
 public enum ZipArchiveError: LocalizedError, Equatable {
@@ -22,7 +22,7 @@ public enum ZipArchiveError: LocalizedError, Equatable {
         case .unsupportedCompression(let method): return "不支持的 zip 压缩方式：\(method)（仅支持 stored / deflate）"
         case .unsafePath(let path): return "zip 包含不安全路径：\(path)"
         case .tooManyEntries: return "zip 条目数量超过上限"
-        case .missingManifest: return "zip 中未找到 manifest.json"
+        case .missingManifest: return "zip 中未找到 manifest.json（模块清单）"
         case .inflateFailed(let code): return "zip 解压失败（zlib 错误 \(code)）"
         }
     }
@@ -71,8 +71,18 @@ public enum ZipArchiveReader {
     /// 提取 GuoApp 模块：`manifest.json` 优先取路径最浅者，`main.js` 优先取与 manifest 同目录者。
     /// 兼容 `manifest.json + main.js` 平铺与 `模块目录/manifest.json + 模块目录/main.js` 两种打包方式。
     public static func extractGuoAppModule(from data: Data) throws -> GuoAppZipModule {
+        try extractModule(from: data, manifestNames: ["manifest.json"])
+    }
+
+    /// 提取 BT 模块：标准包 `manifest.json`，兼容旧名 `bt-manifest.json`。
+    /// main.js 若存在会一并返回，由安装器拒绝（BT 模块不执行脚本）。
+    public static func extractBTModule(from data: Data) throws -> GuoAppZipModule {
+        try extractModule(from: data, manifestNames: ["manifest.json", "bt-manifest.json"])
+    }
+
+    static func extractModule(from data: Data, manifestNames: [String]) throws -> GuoAppZipModule {
         let entries = try readCentralDirectory(data)
-        let manifests = entries.filter { basename(of: $0.path).lowercased() == "manifest.json" }
+        let manifests = entries.filter { manifestNames.contains(basename(of: $0.path).lowercased()) }
         guard let manifestEntry = manifests.min(by: { depth(of: $0.path) < depth(of: $1.path) }) else {
             throw ZipArchiveError.missingManifest
         }

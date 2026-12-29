@@ -5,8 +5,8 @@ public enum LiveTextParser {
     /// 识别 M3U 播放列表（允许 BOM 与前导空行）
     public static func isM3U(_ text: String) -> Bool {
         let head = String(text.prefix(512))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         return head.hasPrefix("#EXTM3U")
     }
 

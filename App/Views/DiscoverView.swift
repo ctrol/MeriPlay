@@ -113,6 +113,7 @@ struct DiscoverView: View {
                 let (list, _) = try await engine.catalogPage(
                     category: categories.first?.id ?? "", page: 1)
                 items = list
+                syncFollowRemarks(list)
                 model.showToast("已加载 \(list.count) 条目（\(module.origin.label) · QuickJS）")
             } catch ModuleEngineFactory.EngineError.builtinModule, ModuleEngineFactory.EngineError.unsupported(_) {
                 items = placeholderItems(module)
@@ -121,6 +122,13 @@ struct DiscoverView: View {
                 items = placeholderItems(module)
                 model.showToast("模块加载失败：\((error as? LocalizedError)?.errorDescription ?? "未知错误")")
             }
+        }
+    }
+
+    /// 列表刷新时同步追剧角标（M4-3）：仅已追剧且 remark 变化时落盘，驱动「追剧 › 有更新」
+    func syncFollowRemarks(_ list: [MediaItem]) {
+        for item in list where model.playbackStore.isFollowed(id: item.id) {
+            model.playbackStore.updateRemark(id: item.id, remark: item.remark)
         }
     }
 
@@ -140,6 +148,7 @@ struct DiscoverView: View {
                 let category = categories.indices.contains(categoryIndex) ? categories[categoryIndex] : nil
                 let (list, _) = try await engine.catalogPage(category: category?.id ?? "", page: 1)
                 items = list
+                syncFollowRemarks(list)
                 model.showToast("已加载 \(list.count) 条（\(site.name)\(category.map { " · \($0.name)" } ?? "")）")
             } catch ModuleEngineFactory.EngineError.bridgeNotConfigured(_) {
                 items = placeholderItems(module)

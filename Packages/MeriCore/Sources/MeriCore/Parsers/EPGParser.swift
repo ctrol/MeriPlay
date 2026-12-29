@@ -33,12 +33,10 @@ public enum EPGParser {
               let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             return []
         }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return array.compactMap { obj in
             guard let title = obj["title"] as? String, !title.isEmpty else { return nil }
-            guard let start = parseDate(obj["start"], iso: iso),
-                  let end = parseDate(obj["end"], iso: iso), end > start else { return nil }
+            guard let start = parseDate(obj["start"]),
+                  let end = parseDate(obj["end"]), end > start else { return nil }
             let channel = (obj["channel"] as? String) ?? (obj["channel_id"] as? String) ?? fallbackChannelID
             return EPGProgram(channelID: channel, title: title, start: start, end: end,
                               desc: obj["desc"] as? String)
@@ -66,10 +64,17 @@ public enum EPGParser {
         return (current, next)
     }
 
-    static func parseDate(_ raw: Any?, iso: ISO8601DateFormatter) -> Date? {
+    static func parseDate(_ raw: Any?) -> Date? {
         if let number = raw as? NSNumber { return Date(timeIntervalSince1970: number.doubleValue) }
         guard let string = raw as? String else { return nil }
-        if let date = iso.date(from: string) { return date }
+        // Apple Foundation 的 ISO8601DateFormatter 带 .withFractionalSeconds 时要求必须存在小数秒，
+        // 因此分别尝试标准格式与带小数秒格式，兼容 "2026-12-27T00:00:00Z" 与 "...00.123Z"。
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        if let date = standard.date(from: string) { return date }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: string) { return date }
         let formats = ["yyyyMMddHHmmss Z", "yyyyMMddHHmmssZ", "yyyyMMddHHmmss", "yyyy-MM-dd HH:mm:ss"]
         for format in formats {
             let formatter = DateFormatter()
@@ -112,10 +117,8 @@ public enum EPGParser {
         func parser(_ parser: XMLParser, didEndElement elementName: String,
                     namespaceURI: String?, qualifiedName qName: String?) {
             if elementName == "programme", let item = current {
-                let iso = ISO8601DateFormatter()
-                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                if let start = parseDate(item.start, iso: iso),
-                   let end = parseDate(item.stop, iso: iso), end > start,
+                if let start = parseDate(item.start),
+                   let end = parseDate(item.stop), end > start,
                    !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     programs.append(EPGProgram(
                         channelID: item.channel,

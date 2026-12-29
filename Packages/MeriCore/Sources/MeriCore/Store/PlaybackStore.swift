@@ -212,7 +212,23 @@ public final class PlaybackStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// 进入详情时记录当前 remark，供下次比较是否有更新
+    /// 列表刷新时记录最新角标，保留 `lastSeenRemark` 以便判定「有更新」
+    public func updateRemark(id: String, remark: String?) {
+        lock.lock()
+        guard let index = follows.firstIndex(where: { $0.id == id }) else {
+            lock.unlock()
+            return
+        }
+        guard follows[index].remark != remark else {
+            lock.unlock()
+            return
+        }
+        follows[index].remark = remark
+        store.save(follows, to: "follows.json")
+        lock.unlock()
+    }
+
+    /// 进入详情时记录当前 remark，清除「有更新」标记
     public func markRemarkSeen(id: String, remark: String?) {
         lock.lock()
         guard let index = follows.firstIndex(where: { $0.id == id }) else {

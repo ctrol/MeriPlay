@@ -67,8 +67,10 @@ final class PlaybackStoreTests: XCTestCase {
         XCTAssertTrue(store.isFollowed(id: follow.id))
         XCTAssertFalse(store.allFollows().first!.hasUpdate)
 
-        store.markRemarkSeen(id: follow.id, remark: "更新至 13 集")
+        store.updateRemark(id: follow.id, remark: "更新至 13 集")
         XCTAssertTrue(store.allFollows().first!.hasUpdate)
+        store.markRemarkSeen(id: follow.id, remark: "更新至 13 集")
+        XCTAssertFalse(store.allFollows().first!.hasUpdate)
 
         XCTAssertFalse(store.toggleFollow(follow))
         XCTAssertFalse(store.isFollowed(id: follow.id))

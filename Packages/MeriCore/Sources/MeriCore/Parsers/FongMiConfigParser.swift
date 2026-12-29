@@ -68,9 +68,14 @@ public enum FongMiConfigParser {
             for life in lives {
                 let name = (life["name"] as? String) ?? "直播源"
                 if let group = life["group"] as? String {
-                    let parsed = LiveTextParser.parseTXT(group)
+                    let parsed = LiveTextParser.isM3U(group)
+                        ? LiveTextParser.parseM3U(group)
+                        : LiveTextParser.parseTXT(group)
                     for g in parsed {
-                        let label = g.name == "默认分组" ? name : g.name
+                        // 单一分组沿用订阅名（与 FongMi 的 lives[].name 一致）；
+                        // 多分组附加分组名以避免不同订阅的同名分组相互覆盖。
+                        let label = parsed.count == 1 || g.name == "默认分组"
+                            ? name : "\(name) · \(g.name)"
                         let channels = g.channels.map { ch -> Channel in
                             var copy = ch
                             copy.id = "live:\(name):\(ch.id)"
@@ -83,6 +88,7 @@ public enum FongMiConfigParser {
                     if let list = life["url"] as? [[String: Any]] {
                         return list.compactMap { $0["url"] as? String }
                     }
+                    if let strings = life["url"] as? [String] { return strings }
                     if let single = life["url"] as? String { return [single] }
                     return []
                 }()

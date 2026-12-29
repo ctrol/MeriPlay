@@ -69,6 +69,40 @@ public struct SourceModule: Identifiable, Codable, Hashable, Sendable {
         self.updateURL = updateURL
         self.btSearch = btSearch
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, version, origin, kind, api, hosts, adult, enabled,
+             available, compatibilityBadge, engine, parserName, manifestSHA256,
+             sites, parses, liveGroups, liveSources, updateURL, btSearch
+    }
+
+    /// 容错解码：旧版本落盘的 modules.json 可能缺后来新增字段
+    /// （如 adult/api/btSearch）。合成 Codable 对非可选字段缺失会整表
+    /// 解码失败，导致全部订阅/模块在升级后消失；这里给安全默认值，
+    /// 只有 id/name/origin/engine 这类身份字段缺失才算坏数据。
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        version = try c.decodeIfPresent(String.self, forKey: .version) ?? "1.0"
+        origin = try c.decode(OriginType.self, forKey: .origin)
+        kind = try c.decodeIfPresent(ModuleKind.self, forKey: .kind) ?? .vod
+        api = try c.decodeIfPresent(Int.self, forKey: .api)
+        hosts = try c.decodeIfPresent([String].self, forKey: .hosts) ?? []
+        adult = try c.decodeIfPresent(Bool.self, forKey: .adult) ?? false
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? true
+        compatibilityBadge = try c.decodeIfPresent(String.self, forKey: .compatibilityBadge)
+        engine = try c.decode(ModuleEngine.self, forKey: .engine)
+        parserName = try c.decodeIfPresent(String.self, forKey: .parserName)
+        manifestSHA256 = try c.decodeIfPresent(String.self, forKey: .manifestSHA256)
+        sites = try c.decodeIfPresent([FongMiSite].self, forKey: .sites)
+        parses = try c.decodeIfPresent([FongMiParse].self, forKey: .parses)
+        liveGroups = try c.decodeIfPresent([LiveGroup].self, forKey: .liveGroups)
+        liveSources = try c.decodeIfPresent([LiveSourceRef].self, forKey: .liveSources)
+        updateURL = try c.decodeIfPresent(String.self, forKey: .updateURL)
+        btSearch = try c.decodeIfPresent(BTSearchRule.self, forKey: .btSearch)
+    }
 }
 
 /// FongMi `lives[].url[]` 远端直播订阅引用（M4-2）
@@ -123,6 +157,23 @@ public struct FongMiSite: Codable, Hashable, Sendable {
         self.filterable = filterable
         self.engine = engine
         self.enabled = enabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case key, name, type, api, ext, searchable, filterable, engine, enabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? key
+        type = try c.decodeIfPresent(Int.self, forKey: .type) ?? 0
+        api = try c.decodeIfPresent(String.self, forKey: .api) ?? ""
+        ext = try c.decodeIfPresent(String.self, forKey: .ext)
+        searchable = try c.decodeIfPresent(Int.self, forKey: .searchable)
+        filterable = try c.decodeIfPresent(Int.self, forKey: .filterable)
+        engine = try c.decodeIfPresent(SiteEngine.self, forKey: .engine) ?? .vodHTTP
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
     }
 }
 

@@ -55,7 +55,8 @@ public final class ModuleEngineFactory: @unchecked Sendable {
         }
     }
 
-    public func engine(for module: SourceModule) throws -> JSModuleEngine {
+    public func engine(for module: SourceModule,
+                       breadcrumbs: CrashBreadcrumbStore? = nil) throws -> JSModuleEngine {
         switch module.engine {
         case .builtin:
             throw EngineError.builtinModule
@@ -72,7 +73,7 @@ public final class ModuleEngineFactory: @unchecked Sendable {
             }
             return try nativeEngine(for: module)
         case .quickjsSandbox:
-            return try quickJSEngine(for: module)
+            return try quickJSEngine(for: module, breadcrumbs: breadcrumbs)
         }
     }
 
@@ -220,18 +221,31 @@ public final class ModuleEngineFactory: @unchecked Sendable {
     /// 不污染已启用状态）在后台完整 loadModule + categories，
     /// 成功才允许真正启用并设为当前源。预检失败抛错，调用方保持停用。
     /// 非 QuickJS 模块无脚本执行风险，直接通过。
-    public func preflight(module: SourceModule) async throws {
+    public func preflight(module: SourceModule,
+                          breadcrumbs: CrashBreadcrumbStore? = nil) async throws {
         guard module.engine == .quickjsSandbox else { return }
         let files = try moduleFiles(for: module)
+        breadcrumbs?.record(step: "preflight.files.loaded", detail: module.id)
         let bridge = bridge(sourceID: module.id, hosts: module.hosts)
+        breadcrumbs?.record(step: "preflight.bridge.ready", detail: module.id)
         let engine = QuickJSEngine(moduleID: module.id)
+        breadcrumbs?.record(step: "preflight.engine.init", detail: module.id)
+        if let breadcrumbs {
+            engine.setBreadcrumbHandler { step in
+                breadcrumbs.record(step: step, detail: module.id)
+            }
+        }
         engine.installBridge(bridge)
         defer { engine.destroy() }
         try engine.loadModule(mainJS: files.mainJS, manifestJSON: files.manifestJSON)
+        breadcrumbs?.record(step: "preflight.categories.start", detail: module.id)
         _ = try await engine.categories()
+        breadcrumbs?.record(step: "preflight.categories.done", detail: module.id)
+        breadcrumbs?.record(step: "preflight.done", detail: module.id)
     }
 
-    func quickJSEngine(for module: SourceModule) throws -> JSModuleEngine {
+    func quickJSEngine(for module: SourceModule,
+                       breadcrumbs: CrashBreadcrumbStore? = nil) throws -> JSModuleEngine {
         let files = try moduleFiles(for: module)
         let mainJS = files.mainJS
         let manifestJSON = files.manifestJSON
@@ -240,6 +254,11 @@ public final class ModuleEngineFactory: @unchecked Sendable {
         // 上下文池：≤6 个上下文 FIFO，同模块复用（QuickJSContextPool.shared）
         let runtime = try QuickJSContextPool.shared.acquire(moduleID: module.id) { id in
             QuickJSEngine(moduleID: id)
+        }
+        if let engine = runtime as? QuickJSEngine, let breadcrumbs {
+            engine.setBreadcrumbHandler { step in
+                breadcrumbs.record(step: step, detail: module.id)
+            }
         }
         runtime.installBridge(bridge)
         try runtime.loadModule(mainJS: mainJS, manifestJSON: manifestJSON)

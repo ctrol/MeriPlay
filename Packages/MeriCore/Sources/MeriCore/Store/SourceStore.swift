@@ -75,16 +75,57 @@ public final class SourceStore: @unchecked Sendable {
         engine: .builtin
     )
 
+    /// modules.json 恢复提示（有坏条目被跳过/整表损坏时非 nil，UI 展示）
+    public private(set) var recoveryNotice: String?
+
     public init(store: JSONFileStore) {
         self.store = store
         lock.lock()
-        if let saved: [SourceModule] = store.load([SourceModule].self, from: "modules.json") {
-            modules = saved
-        }
+        modules = Self.loadModules(store: store, recoveryNotice: &recoveryNotice)
         if !modules.contains(where: { $0.id == Self.localModuleID }) {
             modules.append(localModule)
         }
         lock.unlock()
+    }
+
+    /// 逐条容错加载：旧实现整表 `[SourceModule]` 一次解码，任意一条
+    /// 坏数据（字段演进/未知枚举/截断写入）都会让整表变空，随后任意
+    /// 导入/启停的 persist 又把空表覆盖回磁盘——订阅与模块就此消失
+    /// 且不可恢复。现在逐条解码、坏条目跳过，原始文件先备份到
+    /// modules.json.bak 再写回恢复结果。
+    static func loadModules(store: JSONFileStore,
+                            recoveryNotice: inout String?) -> [SourceModule] {
+        let fileURL = store.directory.appendingPathComponent("modules.json")
+        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else {
+            return []
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let saved = try? decoder.decode([SourceModule].self, from: data) {
+            return saved
+        }
+        // 整表解码失败：备份原文，逐条抢救
+        let backupURL = store.directory.appendingPathComponent("modules.json.bak")
+        try? data.write(to: backupURL, options: .atomic)
+        guard let array = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else {
+            recoveryNotice = "站源数据文件损坏，已备份为 modules.json.bak；订阅与模块需重新导入。"
+            return []
+        }
+        var recovered: [SourceModule] = []
+        var dropped = 0
+        for element in array {
+            guard let elementData = try? JSONSerialization.data(withJSONObject: element),
+                  let module = try? decoder.decode(SourceModule.self, from: elementData)
+            else {
+                dropped += 1
+                continue
+            }
+            recovered.append(module)
+        }
+        if dropped > 0 {
+            recoveryNotice = "站源数据有 \(dropped) 条损坏记录已跳过（原文备份为 modules.json.bak），其余 \(recovered.count) 条已恢复。"
+        }
+        return recovered
     }
 
     public func all() -> [SourceModule] {

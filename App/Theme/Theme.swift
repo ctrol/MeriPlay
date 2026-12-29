@@ -144,15 +144,28 @@ struct SourceModuleRow: View {
                     .padding(.top, 4)
             }
             Toggle("", isOn: Binding(
-                get: { module.enabled },
+                get: { module.enabled || (isPreflighting && toggleWorking) },
                 set: { newValue in
                     guard module.available || !newValue else { return }
-                    onToggle(newValue)
+                    toggleWorking = newValue
+                    // 延迟到下一轮 runloop 再触发启用：Toggle 的 set 发生在
+                    // SwiftUI 视图更新期间，同步发布 @Published 状态
+                    // （preflightingModuleID/toast）会重入视图更新，
+                    // 是启用瞬间闪退的嫌疑面之一。
+                    DispatchQueue.main.async {
+                        onToggle(newValue)
+                    }
                 }
             ))
             .labelsHidden()
             .disabled(!module.available || isPreflighting)
             .toggleStyle(SwitchToggleStyle(tint: Theme.accent))
+            .meriOnChange(of: isPreflighting) { working in
+                if !working { toggleWorking = false }
+            }
+            .meriOnChange(of: module.enabled) { _ in
+                toggleWorking = false
+            }
         }
         .padding(12)
         .background(Color(.secondarySystemGroupedBackground))

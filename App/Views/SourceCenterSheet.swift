@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import MeriCore
 
 /// 站源中心 Sheet：按来源类型分组（FongMi 订阅 / GuoApp 模块 / BT 模块 / 本地能力），
@@ -79,12 +80,42 @@ struct SourceCenterContent: View {
                             .font(.system(size: 12))
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                        if let crumb = model.lastCrashBreadcrumb {
+                            Text("崩溃前最后一步：\(crumb.label)")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        HStack(spacing: 16) {
+                            Button {
+                                UIPasteboard.general.string = model.crashDiagnosticText()
+                                model.showToast("诊断信息已复制")
+                            } label: {
+                                Text("复制诊断信息")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                        }
                         Button(role: .destructive) {
                             model.disableAllThirdPartyModules()
                         } label: {
                             Text("停用全部第三方模块")
                                 .font(.system(size: 13, weight: .semibold))
                         }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12))
+                    .cornerRadius(12)
+                }
+                if let recovery = model.sourceStore.recoveryNotice {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("站源数据恢复", systemImage: "externaldrive.badge.exclamationmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.orange)
+                        Text(recovery)
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)

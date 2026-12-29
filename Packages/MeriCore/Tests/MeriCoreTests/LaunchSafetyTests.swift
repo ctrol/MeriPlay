@@ -75,6 +75,20 @@ final class LaunchSafetyTests: XCTestCase {
         safety.endModuleTrial(moduleID: "libvio")
     }
 
+    func testFirstLaunchWithSafetyOnlyOnce() {
+        let (safety, dir) = makeSafety()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // 旧版本升级首启：无标记、无哨兵 → firstLaunchWithSafety
+        let first = safety.beginLaunch()
+        XCTAssertTrue(first.firstLaunchWithSafety)
+        XCTAssertFalse(first.crashedLastLaunch)
+        safety.markLaunchStable()
+        // 之后正常启动不再报首次
+        let second = LaunchSafety(directory: dir).beginLaunch()
+        XCTAssertFalse(second.firstLaunchWithSafety)
+        XCTAssertFalse(second.crashedLastLaunch)
+    }
+
     // MARK: - 启用前隔离预检
 
     private func installModule(

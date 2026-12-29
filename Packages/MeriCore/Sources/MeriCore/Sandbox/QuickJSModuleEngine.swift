@@ -43,13 +43,18 @@ final class JSThreadExecutor: @unchecked Sendable {
         return thread === Thread.current
     }
 
-    func async(_ block: @escaping () -> Void) {
+    /// 入队执行；返回 false 表示执行器已停止、任务未执行。
+    /// 旧实现停止后把任务内联到调用线程执行——调用方可能是主线程，
+    /// 会在主线程碰已销毁的 JSContext，是闪退嫌疑面，禁止内联。
+    @discardableResult
+    func async(_ block: @escaping () -> Void) -> Bool {
         startIfNeeded()
         condition.lock()
-        if stopped { condition.unlock(); block(); return }
+        if stopped { condition.unlock(); return false }
         blocks.append(block)
         condition.signal()
         condition.unlock()
+        return true
     }
 
     /// 同步执行并等待结果（调用方不在 JS 线程时用；已在 JS 线程直接执行防自死锁）
@@ -57,9 +62,12 @@ final class JSThreadExecutor: @unchecked Sendable {
         if isCurrentThread { return try block() }
         let semaphore = DispatchSemaphore(value: 0)
         var result: Result<T, Error>!
-        async {
+        let accepted = async {
             result = Result { try block() }
             semaphore.signal()
+        }
+        guard accepted else {
+            throw SandboxError.scriptFailure("JS 执行线程已停止（上下文已销毁）")
         }
         semaphore.wait()
         return try result.get()
@@ -116,6 +124,21 @@ final class JSStateBox: @unchecked Sendable {
     var rt: OpaquePointer?
     var ctx: OpaquePointer?
     var destroyed = false
+    /// 弱引用引擎：C 侧 opaque 指向状态盒而非引擎本身。
+    /// 旧实现 opaque = Unmanaged.passUnretained(engine)，而 destroy()
+    /// 把 JS_FreeContext/JS_FreeRuntime 异步排队到 JS 线程——引擎对象
+    /// 可能先于释放闭包执行而析构，释放期间若 QuickJS 回调 interrupt
+    /// handler 或 host 函数，opaque 即成野指针（use-after-free）。
+    /// 状态盒被引擎与释放闭包共同持有，活到释放完成；回调经弱引用
+    /// 取引擎，引擎已析构时安全返回 nil/抛错。
+    weak var engine: QuickJSEngine?
+    /// 执行超时 deadline（interrupt handler 在 JS 线程读，evalKeep 写）
+    var deadlineNanos: UInt64 = 0
+    var callDeadlineNanos: UInt64 = 0
+
+    func isExpired() -> Bool {
+        DispatchTime.now().uptimeNanoseconds >= deadlineNanos
+    }
 }
 
 public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngine, @unchecked Sendable {
@@ -150,9 +173,30 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     private var loadedContentHash: String?
     /// 单次导出调用总时长上限（含多次 host.fetch 域名轮换），秒
     var overallCallTimeout: TimeInterval = 90
-    private var callDeadlineNanos: UInt64 = 0
+    private var callDeadlineNanos: UInt64 {
+        get { jsState.callDeadlineNanos }
+        set { jsState.callDeadlineNanos = newValue }
+    }
     let jsExecutor = JSThreadExecutor()
-    private var deadlineNanos: UInt64 = 0
+    private var deadlineNanos: UInt64 {
+        get { jsState.deadlineNanos }
+        set { jsState.deadlineNanos = newValue }
+    }
+    /// 崩溃面包屑回调（启用/预检路径注入）：每一步前后同步落盘，
+    /// 真机闪退后下次启动能指出最后完成到哪一步。
+    private let breadcrumbLock = NSLock()
+    private var breadcrumbHandler: ((String) -> Void)?
+    public func setBreadcrumbHandler(_ handler: ((String) -> Void)?) {
+        breadcrumbLock.lock()
+        breadcrumbHandler = handler
+        breadcrumbLock.unlock()
+    }
+    func breadcrumb(_ step: String) {
+        breadcrumbLock.lock()
+        let handler = breadcrumbHandler
+        breadcrumbLock.unlock()
+        handler?(step)
+    }
     /// 递归锁：withContext 持锁期间 JS 回调（host.*）会再次进入（同线程可重入）
     private var stateLock: NSRecursiveLock { jsState.lock }
     private var destroyed: Bool {
@@ -163,6 +207,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     public init(moduleID: String, limits: SandboxLimits = SandboxLimits()) {
         self.moduleID = moduleID
         self.limits = limits
+        jsState.engine = self
     }
 
     deinit { destroy() }
@@ -202,17 +247,30 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         loadedLock.unlock()
         if alreadyLoaded { return }
         EngineLog.info("loadModule start module=\(moduleID)")
+        breadcrumb("engine.load.start")
         try jsExecutor.sync { [self] in
         try withContext { ctx in
             // host.* 必须先于模块代码注册（模块顶层可能引用）
+            breadcrumb("engine.host.register.start")
             installHostObject(in: ctx)
+            breadcrumb("engine.host.register.done")
+            breadcrumb("engine.eval.bootstrap.start")
             try evalRaw("var module={exports:{}}; var exports=module.exports;", in: ctx)
+            breadcrumb("engine.eval.bootstrap.done")
+            breadcrumb("engine.eval.main.start")
             try evalRaw(mainJS, in: ctx)
+            breadcrumb("engine.eval.main.done")
+            breadcrumb("engine.eval.exports.start")
             try evalRaw("globalThis.__exports = module.exports;", in: ctx)
+            breadcrumb("engine.eval.exports.done")
+            breadcrumb("engine.eval.manifest.start")
             try evalRaw("globalThis.__manifest = JSON.parse(\(jsonLiteral(manifestJSON)));", in: ctx)
+            breadcrumb("engine.eval.manifest.done")
             isNativeGuoApp = Self.detectNativeGuoApp(manifestJSON: manifestJSON, ctx: ctx, eval: { try evalKeep($0, in: ctx) })
+            breadcrumb("engine.detect.done")
         }
         }
+        breadcrumb("engine.load.done")
         EngineLog.info("loadModule done module=\(moduleID) native=\(isNativeGuoApp)")
         loadedLock.lock()
         loadedContentHash = contentHash
@@ -240,6 +298,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
             if let rt = box.rt { JS_FreeRuntime(rt) }
             box.ctx = nil
             box.rt = nil
+            box.engine = nil
             box.lock.unlock()
             executor.stop()
         }
@@ -249,7 +308,8 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     public func categories() async throws -> [MediaCategory] {
         if dialect == .fongmiSpider { return try await spiderCategories() }
-        return try await runOnJSQueue { [self] in
+        breadcrumb("engine.categories.start")
+        let result = try await runOnJSQueue { [self] in
             let object = try callExport("categories()")
             guard let list = object as? [[String: Any]] else {
                 throw SandboxError.invalidExport("categories 应返回 [{id, name}]")
@@ -260,6 +320,8 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
                 return MediaCategory(id: id, name: name)
             }
         }
+        breadcrumb("engine.categories.done")
+        return result
     }
 
     public func catalogPage(category: String, page: Int) async throws -> (list: [MediaItem], hasMore: Bool) {
@@ -267,7 +329,8 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         if dialect == .fongmiSpider {
             return try await spiderCatalog(tid: category, page: page, extend: "{}")
         }
-        return try await runOnJSQueue { [self] in
+        breadcrumb("engine.catalog.start")
+        let result = try await runOnJSQueue { [self] in
             let call = isNativeGuoApp
                 ? "catalogPage(\(page), \(jsonLiteral(category)))"
                 : "catalogPage(\(jsonLiteral(category)), \(page))"
@@ -281,6 +344,8 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
             let hasMore = (dict["hasMore"] as? Bool) ?? false
             return (list, hasMore)
         }
+        breadcrumb("engine.catalog.done")
+        return result
     }
 
     /// drama/item 对象 → MediaItem。真实 GuoApp 的 id 是 host.dramaId 产物，
@@ -435,8 +500,12 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     func runOnJSQueue<T>(_ body: @escaping () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            jsExecutor.async {
+            let accepted = jsExecutor.async {
                 continuation.resume(with: Result { try body() })
+            }
+            if !accepted {
+                continuation.resume(throwing:
+                    SandboxError.scriptFailure("JS 执行线程已停止（上下文已销毁）"))
             }
         }
     }
@@ -456,21 +525,26 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
     }
 
     private func createRuntime() throws {
+        breadcrumb("engine.runtime.create.start")
         let runtime = JS_NewRuntime()
         guard let runtime else { throw SandboxError.scriptFailure("JS_NewRuntime 失败") }
         rt = runtime
+        breadcrumb("engine.runtime.create.done")
         JS_SetMemoryLimit(runtime, limits.memoryLimit)
         // 运行时可能在任意线程创建、之后在 jsQueue 上执行：栈顶基准必须随
         // 执行线程更新（见 evalKeep），否则跨线程栈地址差会被误判为栈溢出。
         JS_SetMaxStackSize(runtime, 4 * 1024 * 1024)
-        // 中断钩子：检查超时deadline；opaque = engine 指针
-        let opaque = Unmanaged.passUnretained(self).toOpaque()
+        // 中断钩子：检查超时 deadline；opaque 指向状态盒（被引擎与
+        // destroy 释放闭包共同持有，活到 JS_FreeRuntime 完成），
+        // 不再指向引擎本身，避免引擎先析构时回调踩野指针。
+        let opaque = Unmanaged.passUnretained(jsState).toOpaque()
         JS_SetInterruptHandler(runtime, { _, opaque in
             guard let opaque else { return 0 }
-            let engine = Unmanaged<QuickJSEngine>.fromOpaque(opaque).takeUnretainedValue()
-            return engine.isExpired() ? 1 : 0
+            let box = Unmanaged<JSStateBox>.fromOpaque(opaque).takeUnretainedValue()
+            return box.isExpired() ? 1 : 0
         }, opaque)
 
+        breadcrumb("engine.context.create.start")
         let context = JS_NewContext(runtime)
         guard let context else {
             JS_FreeRuntime(runtime)
@@ -479,10 +553,7 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
         }
         ctx = context
         JS_SetContextOpaque(context, opaque)
-    }
-
-    private func isExpired() -> Bool {
-        DispatchTime.now().uptimeNanoseconds >= deadlineNanos
+        breadcrumb("engine.context.create.done")
     }
 
     /// 同步求值：设置超时 deadline → JS_Eval → 异常转 Swift Error（结果自动释放）
@@ -670,7 +741,9 @@ public final class QuickJSEngine: QuickJSRuntime, JSModuleEngine, VodSearchEngin
 
     static func engine(_ ctx: OpaquePointer?) -> QuickJSEngine? {
         guard let ctx, let opaque = JS_GetContextOpaque(ctx) else { return nil }
-        return Unmanaged<QuickJSEngine>.fromOpaque(opaque).takeUnretainedValue()
+        // opaque 是状态盒；引擎经弱引用取，已析构则返回 nil，
+        // host 回调随即抛错而不是踩野指针。
+        return Unmanaged<JSStateBox>.fromOpaque(opaque).takeUnretainedValue().engine
     }
 
     static func throwString(_ ctx: OpaquePointer?, _ message: String) -> JSValue {

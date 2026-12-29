@@ -47,6 +47,10 @@ final class AppModel: ObservableObject {
     /// 用户在站源中心重新启用（经隔离预检）后退出安全模式。
     @Published var safeMode = false
     @Published var safeModeNotice: String?
+    /// 上次崩溃前最后一条面包屑（安全模式横幅显示崩溃位置）
+    @Published var lastCrashBreadcrumb: CrashBreadcrumb?
+    /// 启用/加载面包屑会话进行中（首页 reload 继续记录同一次会话）
+    var breadcrumbSessionActive = false
     /// 正在隔离预检的模块 id（启用/切换时 UI 显示进度、禁用开关）
     @Published var preflightingModuleID: String?
     let launchSafety: LaunchSafety
@@ -130,6 +134,7 @@ final class AppModel: ObservableObject {
         // 回退到已启用的 FongMi 订阅（无则本地能力），先保证 App 能打开。
         if launchAssessment.crashedLastLaunch {
             safeMode = true
+            lastCrashBreadcrumb = launchAssessment.lastBreadcrumb
             var suspectName: String?
             if let suspectID = launchAssessment.suspectModuleID,
                let suspect = sourceStore.module(id: suspectID) {
@@ -145,11 +150,26 @@ final class AppModel: ObservableObject {
             safeModeNotice = suspectName.map {
                 "上次启动在加载「\($0)」时异常退出，已进入安全模式并停用该模块。可在站源中心重新启用（会先隔离预检）。"
             } ?? "上次启动异常退出，已进入安全模式：未自动加载第三方模块。可在站源中心重新启用。"
+            if let crumb = launchAssessment.lastBreadcrumb {
+                safeModeNotice = (safeModeNotice ?? "")
+                    + "\n崩溃前最后一步：\(crumb.label)（\(crumb.step)）"
+            }
         } else {
             let savedActiveID = UserDefaults.standard.string(forKey: "meriplay.activeModuleID")
             let enabledModules = sourceStore.all().filter { $0.enabled && $0.available && $0.origin != .local }
-            activeModuleID = enabledModules.first(where: { $0.id == savedActiveID })?.id
-                ?? enabledModules.first?.id
+            let restored = enabledModules.first(where: { $0.id == savedActiveID })
+            // 旧版本升级首启：旧版没有安全标记，若当前源是 GuoApp 模块，
+            // 无法区分已崩溃循环与正常使用。先安全回退到 FongMi，
+            // 保证第一次打开一定能进；重新启用经隔离预检后恢复。
+            if launchAssessment.firstLaunchWithSafety,
+               let restored, restored.origin == .guoapp {
+                safeMode = true
+                activeModuleID = enabledModules.first(where: { $0.origin == .fongmi })?.id
+                UserDefaults.standard.set(activeModuleID, forKey: "meriplay.activeModuleID")
+                safeModeNotice = "已进入安全模式：未自动加载「\(restored.name)」。在站源中心重新启用它（会先隔离预检）即可恢复。"
+            } else {
+                activeModuleID = restored?.id ?? enabledModules.first?.id
+            }
         }
         // 首页稳定展示后清启动标记（5 秒无崩溃即视为稳定；
         // 模块试运行标记不受影响，见 LaunchSafety）。
@@ -157,6 +177,23 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
             safety.markLaunchStable()
         }
+    }
+
+    /// 可复制的崩溃诊断信息（安全模式横幅「复制诊断信息」按钮）
+    func crashDiagnosticText() -> String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        var extra = [
+            "MeriPlay \(version) (\(build))",
+            "safeMode=\(safeMode) activeModule=\(activeModuleID ?? "nil")",
+            "modules=" + sourceStore.all()
+                .map { "\($0.id)/\($0.origin.rawValue)/enabled=\($0.enabled)" }
+                .joined(separator: ","),
+        ]
+        if let notice = sourceStore.recoveryNotice {
+            extra.append("storeRecovery=\(notice)")
+        }
+        return launchSafety.breadcrumbs.diagnosticText(extra: extra)
     }
 
     func acceptTerms() {
@@ -210,28 +247,42 @@ final class AppModel: ObservableObject {
             return
         }
         guard preflightingModuleID == nil else { return }
+        // 崩溃面包屑会话：从点击开关开始，每一步同步落盘。
+        // 若本次启用瞬间闪退，下次启动横幅直接显示最后一步。
+        breadcrumbSessionActive = true
+        launchSafety.breadcrumbs.beginSession(
+            step: "toggle.received", detail: "\(module.id) \(module.name)")
         preflightingModuleID = module.id
         launchSafety.beginModuleTrial(moduleID: module.id)
+        launchSafety.breadcrumbs.record(step: "enable.preflight.start", detail: module.id)
         showToast("正在预检「\(module.name)」…")
         let factory = engineFactory
+        let breadcrumbs = launchSafety.breadcrumbs
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
-                try await factory.preflight(module: module)
+                try await factory.preflight(module: module, breadcrumbs: breadcrumbs)
                 await MainActor.run { [weak self] in
                     guard let strongSelf = self else { return }
                     strongSelf.launchSafety.endModuleTrial(moduleID: module.id)
                     strongSelf.preflightingModuleID = nil
                     strongSelf.safeMode = false
                     strongSelf.safeModeNotice = nil
+                    strongSelf.lastCrashBreadcrumb = nil
+                    breadcrumbs.record(step: "enable.persist.start", detail: module.id)
                     strongSelf.mutateStore { $0.setEnabled(true, moduleID: module.id) }
+                    breadcrumbs.record(step: "enable.persist.done", detail: module.id)
+                    breadcrumbs.record(step: "enable.switch.start", detail: module.id)
                     if let fresh = strongSelf.sourceStore.module(id: module.id) {
                         strongSelf.setActive(fresh)
                     }
+                    breadcrumbs.record(step: "enable.switch.done", detail: module.id)
                     strongSelf.showToast("\(module.name)：预检通过，已启用")
                 }
             } catch {
                 await MainActor.run { [weak self] in
                     guard let strongSelf = self else { return }
+                    breadcrumbs.record(step: "preflight.failed.handled", detail: module.id)
+                    strongSelf.breadcrumbSessionActive = false
                     strongSelf.launchSafety.endModuleTrial(moduleID: module.id)
                     strongSelf.preflightingModuleID = nil
                     strongSelf.showToast("「\(module.name)」预检失败，未启用：\((error as? LocalizedError)?.errorDescription ?? "未知错误")")
@@ -308,8 +359,12 @@ final class AppModel: ObservableObject {
             let liveHosts = config.liveSources.flatMap { $0.urls.compactMap(\.host) }
                 + config.liveSources.compactMap { $0.epgURL?.host }
             let liveCount = config.liveSources.count + config.liveGroups.count
+            // 稳定 ID：String.hashValue 每进程随机，旧写法导致同一订阅
+            // 每次导入都是新模块、当前源恢复也对不上。改内容哈希。
+            let stableID = "fongmi." + String(
+                SHA256.hex(Data((name + "|" + (updateURL ?? "")).utf8)).prefix(16))
             let module = SourceModule(
-                id: "fongmi.\(abs(name.hashValue))",
+                id: stableID,
                 name: name,
                 version: "1.0",
                 origin: .fongmi, kind: .vod,

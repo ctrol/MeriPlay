@@ -185,19 +185,33 @@ struct DiscoverView: View {
         let safety = model.launchSafety
         if module.origin == .guoapp {
             safety.beginModuleTrial(moduleID: module.id)
+            if model.breadcrumbSessionActive {
+                safety.breadcrumbs.record(step: "home.reload.start", detail: module.id)
+            }
         }
         // 引擎创建（含 loadModule）与模块执行都离开主线程（detached，
         // 不继承 MainActor）：真实模块 catalogPage 会多次 host.fetch
         // 域名轮换，堵主线程会被系统杀。
+        let breadcrumbs = model.breadcrumbSessionActive ? safety.breadcrumbs : nil
         Task.detached(priority: .userInitiated) {
             do {
-                let engine = try factory.engine(for: module)
+                breadcrumbs?.record(step: "home.engine.create.start", detail: module.id)
+                let engine = try factory.engine(for: module, breadcrumbs: breadcrumbs)
+                breadcrumbs?.record(step: "home.engine.create.done", detail: module.id)
+                breadcrumbs?.record(step: "home.categories.start", detail: module.id)
                 let categories = try await engine.categories()
+                breadcrumbs?.record(step: "home.categories.done", detail: module.id)
                 let category = categories.indices.contains(categoryIndex)
                     ? categories[categoryIndex] : categories.first
+                breadcrumbs?.record(step: "home.catalog.start", detail: module.id)
                 let (list, _) = try await engine.catalogPage(
                     category: category?.id ?? "", page: 1)
+                breadcrumbs?.record(step: "home.catalog.done", detail: module.id)
                 await MainActor.run {
+                    if model.breadcrumbSessionActive {
+                        safety.breadcrumbs.record(step: "enable.completed", detail: module.id)
+                        model.breadcrumbSessionActive = false
+                    }
                     safety.endModuleTrial(moduleID: module.id)
                     guard generation == reloadGeneration else { return }
                     inFlightReloadKey = nil
@@ -209,6 +223,10 @@ struct DiscoverView: View {
                 }
             } catch ModuleEngineFactory.EngineError.builtinModule, ModuleEngineFactory.EngineError.unsupported(_) {
                 await MainActor.run {
+                    if model.breadcrumbSessionActive {
+                        safety.breadcrumbs.record(step: "home.load.failed.handled", detail: module.id)
+                        model.breadcrumbSessionActive = false
+                    }
                     safety.endModuleTrial(moduleID: module.id)
                     guard generation == reloadGeneration else { return }
                     inFlightReloadKey = nil
@@ -217,6 +235,10 @@ struct DiscoverView: View {
                 }
             } catch {
                 await MainActor.run {
+                    if model.breadcrumbSessionActive {
+                        safety.breadcrumbs.record(step: "home.load.failed.handled", detail: module.id)
+                        model.breadcrumbSessionActive = false
+                    }
                     safety.endModuleTrial(moduleID: module.id)
                     guard generation == reloadGeneration else { return }
                     inFlightReloadKey = nil
